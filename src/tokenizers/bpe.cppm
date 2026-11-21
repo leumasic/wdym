@@ -27,10 +27,16 @@ struct BytePairEncodingSettings {
 
   std::string wordDelimiter = " ";
 
-  // Prepended or adjoined to the start of each word
+  // Prepended or adjoined to the start of each word, except first word if
+  // omitFirstWordPrefix = true
   std::string wordPrefix = "▁";
-  // Appended or adjoined to the end of each word
+  // Appended or adjoined to the end of each word, except last word if
+  // omitLastWordSuffix = true
   std::string wordSuffix = "";
+
+  bool omitFirstWordPrefix = false;
+  bool omitLastWordSuffix = false;
+
   // Whether to adjoin the prefix to the first symbol of each word. If false,
   // it is prepended as a separate symbol
   bool adjoinPrefix = false;
@@ -51,8 +57,8 @@ struct BytePairEncodingTrainOptions {
 using BytePairEncodingEncodeOptions = std::monostate;
 
 struct BytePairEncodingDecodeOptions {
-  bool removeLeadingWordPrefix = true;
-  bool removeTrailingWordSuffix = true;
+  bool removeFirstWordPrefix = true;
+  bool removeLastWordSuffix = true;
   // Replaces word suffix followed by word prefix, with word delimiter
   bool restoreWordDelimiters = true;
   std::string invalidUtf8Replacement = "�";
@@ -141,16 +147,16 @@ class BytePairEncoding : public TokenizerBase<
 
   std::string decode(
       std::span<const uint32_t> tokenIds,
-      const BytePairEncodingDecodeOptions& options = {}
+      const BytePairEncodingDecodeOptions& decodeOptions = {}
   ) const;
   void decode(
       std::span<const uint32_t> tokenIds,
       std::string& text,
-      const BytePairEncodingDecodeOptions& options = {}
+      const BytePairEncodingDecodeOptions& decodeOptions = {}
   ) const;
   std::vector<TextOrMarkupToken> decodeParts(
       std::span<const uint32_t> tokenIds,
-      const BytePairEncodingDecodeOptions& options = {}
+      const BytePairEncodingDecodeOptions& decodeOptions = {}
   ) const;
 
   std::optional<uint32_t> tokenToId(std::string_view token) const;
@@ -186,10 +192,7 @@ class BytePairEncoding : public TokenizerBase<
 
   std::string decodeSymbolText(
       std::string_view symbolText,
-      bool removeLeadingWordPrefix,
-      bool removeTrailingWordSuffix,
-      bool restoreWordDelimiters,
-      std::string_view invalidUtf8Replacement
+      const BytePairEncodingDecodeOptions& decodeOptions
   ) const;
 
   std::optional<uint32_t> findFallbackTokenId() const;

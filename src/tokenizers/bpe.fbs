@@ -14,6 +14,8 @@ table BytePairEncodingSettings {
   word_delimiter: string;
   word_prefix: string;
   word_suffix: string;
+  omit_first_word_prefix: bool;
+  omit_last_word_suffix: bool;
   adjoin_prefix: bool;
   adjoin_suffix: bool;
   unknown_character_fallback: UnknownCharacterFallback;

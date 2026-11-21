@@ -742,19 +742,19 @@ void BytePairEncoding::encodeParts(
 
 std::string BytePairEncoding::decode(
     std::span<const uint32_t> tokenIds,
-    const BytePairEncodingDecodeOptions& options
+    const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
   std::string text;
-  decode(tokenIds, text, options);
+  decode(tokenIds, text, decodeOptions);
   return text;
 }
 
 void BytePairEncoding::decode(
     std::span<const uint32_t> tokenIds,
     std::string& text,
-    const BytePairEncodingDecodeOptions& options
+    const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
-  for (const TextOrMarkupToken& part : decodeParts(tokenIds, options)) {
+  for (const TextOrMarkupToken& part : decodeParts(tokenIds, decodeOptions)) {
     if (const auto* markupToken = std::get_if<MarkupToken>(&part))
       text.append(markupToken->text);
     else
@@ -764,23 +764,16 @@ void BytePairEncoding::decode(
 
 std::vector<wdym::TextOrMarkupToken> BytePairEncoding::decodeParts(
     std::span<const uint32_t> tokenIds,
-    const BytePairEncodingDecodeOptions& options
+    const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
   std::vector<TextOrMarkupToken> parts;
   std::string symbolText;
 
-  const auto appendTextPart = [&](bool removeTrailingWordSuffix) {
+  const auto appendTextPart = [&] {
     if (symbolText.empty())
       return;
 
-    const bool removeLeadingWordPrefix = parts.empty() && options.removeLeadingWordPrefix;
-    std::string text = decodeSymbolText(
-        symbolText,
-        removeLeadingWordPrefix,
-        removeTrailingWordSuffix,
-        options.restoreWordDelimiters,
-        options.invalidUtf8Replacement
-    );
+    std::string text = decodeSymbolText(symbolText, decodeOptions);
     if (!text.empty())
       parts.emplace_back(std::move(text));
 
@@ -791,34 +784,31 @@ std::vector<wdym::TextOrMarkupToken> BytePairEncoding::decodeParts(
     const auto& token = tokenIdToTokenSource_.at(tokenId);
 
     if (token.isMarkupToken) {
-      appendTextPart(false);
+      appendTextPart();
       parts.emplace_back(MarkupToken{markupTokenToTokenId_.values()[token.index].first});
     } else {
       symbolText.append(symbols_.values()[token.index]);
     }
   }
 
-  appendTextPart(options.removeTrailingWordSuffix);
+  appendTextPart();
   return parts;
 }
 
 std::string BytePairEncoding::decodeSymbolText(
     std::string_view symbolText,
-    bool removeLeadingWordPrefix,
-    bool removeTrailingWordSuffix,
-    bool restoreWordDelimiters,
-    std::string_view invalidUtf8Replacement
+    const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
-  if (removeLeadingWordPrefix && symbolText.starts_with(settings_.wordPrefix))
+  if (decodeOptions.removeFirstWordPrefix && symbolText.starts_with(settings_.wordPrefix))
     symbolText.remove_prefix(settings_.wordPrefix.size());
 
-  if (removeTrailingWordSuffix && symbolText.ends_with(settings_.wordSuffix))
+  if (decodeOptions.removeLastWordSuffix && symbolText.ends_with(settings_.wordSuffix))
     symbolText.remove_suffix(settings_.wordSuffix.size());
 
   std::string text;
   const std::string wordSuffixAndPrefix = settings_.wordSuffix + settings_.wordPrefix;
 
-  if (restoreWordDelimiters && !wordSuffixAndPrefix.empty())
+  if (decodeOptions.restoreWordDelimiters && !wordSuffixAndPrefix.empty())
     text.append_range(
         symbolText |
         std::views::split(std::string_view(wordSuffixAndPrefix)) |
@@ -828,7 +818,7 @@ std::string BytePairEncoding::decodeSymbolText(
     text = symbolText;
 
   std::string replacedText;
-  if (replaceInvalidUtf8(text, invalidUtf8Replacement, replacedText))
+  if (replaceInvalidUtf8(text, decodeOptions.invalidUtf8Replacement, replacedText))
     text = std::move(replacedText);
 
   return text;
@@ -884,6 +874,8 @@ std::vector<std::byte> BytePairEncoding::toBytes() const {
       builder.CreateString(settings_.wordDelimiter),
       builder.CreateString(settings_.wordPrefix),
       builder.CreateString(settings_.wordSuffix),
+      settings_.omitFirstWordPrefix,
+      settings_.omitLastWordSuffix,
       settings_.adjoinPrefix,
       settings_.adjoinSuffix,
       unknownCharacterFallbackType,
@@ -939,6 +931,8 @@ BytePairEncoding BytePairEncoding::fromBytes(std::span<const std::byte> bytes) {
   settings.wordSuffix = toStringView(settingsTable->word_suffix());
   settings.adjoinPrefix = settingsTable->adjoin_prefix();
   settings.adjoinSuffix = settingsTable->adjoin_suffix();
+  settings.omitFirstWordPrefix = settingsTable->omit_first_word_prefix();
+  settings.omitLastWordSuffix = settingsTable->omit_last_word_suffix();
 
   if (settingsTable->unknown_character_fallback_as_ByteFallback() != nullptr)
     settings.unknownCharacterFallback = ByteFallback{};
