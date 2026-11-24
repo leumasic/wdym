@@ -23,23 +23,19 @@ void splitWords(std::string_view text, std::string_view delimiter, OnWord&& onWo
     return;
   }
 
-  std::string_view previousWord;
-  bool isFirstWord = true;
+  auto words = std::views::split(text, delimiter) |
+               std::views::filter([](const auto word) { return !word.empty(); });
 
-  for (const auto subrange : std::views::split(text, delimiter)) {
-    const std::string_view word(subrange);
-    if (word.empty())
-      continue;
+  const auto firstIt = words.begin();
+  auto it = firstIt;
 
-    if (!previousWord.empty()) {
-      onWord(previousWord, WordPosition{.isFirstWord = isFirstWord, .isLastWord = false});
-      isFirstWord = false;
-    }
+  while (it != words.end()) {
+    const std::string_view word(*it);
+    const auto nextIt = std::next(it);
 
-    previousWord = word;
+    onWord(word, WordPosition{.isFirstWord = it == firstIt, .isLastWord = nextIt == words.end()});
+
+    it = nextIt;
   }
-
-  if (!previousWord.empty())
-    onWord(previousWord, WordPosition{.isFirstWord = isFirstWord, .isLastWord = true});
 }
 }  // namespace wdym

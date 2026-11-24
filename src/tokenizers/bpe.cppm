@@ -15,6 +15,31 @@ struct TokenSource {
   bool isMarkupToken = false;
   uint32_t index = 0;
 };
+
+struct WordAffixes {
+  bool hasPrefix = false;
+  bool hasSuffix = false;
+
+  auto operator<=>(const WordAffixes&) const = default;
+};
+
+struct AffixesToWordToSymbolId {
+  StringKeyMap<uint32_t> unaffixedWordToSymbolId;
+  StringKeyMap<uint32_t> prefixedWordToSymbolId;
+  StringKeyMap<uint32_t> suffixedWordToSymbolId;
+  StringKeyMap<uint32_t> prefixedAndSuffixedWordToSymbolId;
+
+  template <typename Self>
+  auto& operator[](this Self& self, WordAffixes affixes) {
+    if (affixes.hasPrefix && affixes.hasSuffix)
+      return self.prefixedAndSuffixedWordToSymbolId;
+    if (affixes.hasPrefix)
+      return self.prefixedWordToSymbolId;
+    if (affixes.hasSuffix)
+      return self.suffixedWordToSymbolId;
+    return self.unaffixedWordToSymbolId;
+  }
+};
 }  // namespace wdym
 
 export namespace wdym {
@@ -94,7 +119,9 @@ class BytePairEncoding : public TokenizerBase<
     static constexpr size_t MAX_TOKEN_ID_COUNT = 4;
 
     struct Entry {
-      bool isMostRecentlyUsed = false;
+      bool isMostRecentlyUsed : 1 = false;
+      bool hasPrefix : 1 = false;
+      bool hasSuffix : 1 = false;
 
       uint8_t wordSize = 0;
       std::array<char, MAX_WORD_SIZE> word = {};
@@ -115,8 +142,13 @@ class BytePairEncoding : public TokenizerBase<
     // hash
     inline Set& getSet(uint64_t hash) { return sets_[hash & (sets_.size() - 1)]; }
 
-    std::span<const uint32_t> find(std::string_view word, uint64_t hash);
-    void insert(std::string_view word, uint64_t hash, std::span<const uint32_t> tokenIds);
+    std::span<const uint32_t> find(std::string_view word, WordAffixes affixes, uint64_t hash);
+    void insert(
+        std::string_view word,
+        WordAffixes affixes,
+        uint64_t hash,
+        std::span<const uint32_t> tokenIds
+    );
 
     std::vector<Set> sets_;
   };
@@ -214,6 +246,6 @@ class BytePairEncoding : public TokenizerBase<
   // For decoding
   const std::vector<TokenSource> tokenIdToTokenSource_;
 
-  const StringKeyMap<uint32_t> wordToWholeWordSymbolId_;
+  const AffixesToWordToSymbolId affixesToWordToSymbolId_;
 };
 }  // namespace wdym

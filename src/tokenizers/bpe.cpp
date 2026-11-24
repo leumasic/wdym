@@ -18,30 +18,48 @@ using wdym::pushBackIfEmptyOrNotEqualToLast;
 using wdym::splitWords;
 using wdym::StringKeyMap;
 using wdym::StringKeySet;
+using wdym::WordAffixes;
+using wdym::WordPosition;
 namespace unordered_dense = ankerl::unordered_dense;
 
 namespace {
+
+WordAffixes getWordAffixes(const wdym::BytePairEncodingSettings& settings, WordPosition position) {
+  return {
+      .hasPrefix =
+          !settings.wordPrefix.empty() && !(settings.omitFirstWordPrefix && position.isFirstWord),
+      .hasSuffix =
+          !settings.wordSuffix.empty() && !(settings.omitLastWordSuffix && position.isLastWord),
+  };
+}
+
+using AffixesToWordToCount = std::map<WordAffixes, StringKeyMap<uint64_t>>;
+
 // TODO: make use of multithreading
-StringKeyMap<uint64_t> getWordToCount(
+AffixesToWordToCount getAffixesToWordToCount(
     wdym::TextStream texts,
     const wdym::Normalizer& normalizer,
     const wdym::BytePairEncodingSettings& settings
 ) {
-  StringKeyMap<uint64_t> wordToCount;
+  AffixesToWordToCount affixesToWordToCount;
   std::string normalizationBuffer;
 
   for (const auto text : texts) {
     const auto normalizedText = normalizer.normalize(text, normalizationBuffer);
 
-    splitWords(normalizedText, settings.wordDelimiter, [&](std::string_view word) {
-      if (auto it = wordToCount.find(word); it != wordToCount.end())
-        ++it->second;
-      else
-        wordToCount.emplace(word, 1);
-    });
+    splitWords(
+        normalizedText, settings.wordDelimiter, [&](std::string_view word, WordPosition position) {
+          auto& wordToCount = affixesToWordToCount[getWordAffixes(settings, position)];
+
+          if (auto it = wordToCount.find(word); it != wordToCount.end())
+            ++it->second;
+          else
+            wordToCount.emplace(word, 1);
+        }
+    );
   }
 
-  return wordToCount;
+  return affixesToWordToCount;
 }
 
 struct Word {
@@ -80,12 +98,12 @@ std::string_view getNextCharacter(std::string_view text) {
 template <std::invocable<std::string_view> OnSymbol>
 void splitWordSymbols(
     std::string_view word,
+    WordAffixes affixes,
     const wdym::BytePairEncodingSettings& settings,
     OnSymbol&& onSymbol,
     bool yieldUnadjoinedBoundaryCharacters = false
 ) {
-  const bool hasPrefix = !settings.wordPrefix.empty();
-  const bool hasSuffix = !settings.wordSuffix.empty();
+  const auto [hasPrefix, hasSuffix] = affixes;
 
   if (hasPrefix && !settings.adjoinPrefix)
     onSymbol(settings.wordPrefix);
@@ -204,10 +222,10 @@ class RankedMergeEncoder {
         symbolIdToTokenId_(symbolIdToTokenId),
         fallbackTokenId_(fallbackTokenId) {}
 
-  void encode(std::string_view word, std::vector<uint32_t>& tokenIds) {
+  void encode(std::string_view word, WordAffixes affixes, std::vector<uint32_t>& tokenIds) {
     encodedSymbolIds_.clear();
 
-    splitWordSymbols(word, settings_, [this](std::string_view symbol) {
+    splitWordSymbols(word, affixes, settings_, [this](std::string_view symbol) {
       // TODO: be mindful of case where prefix + character is unknown but
       // character by itself is known
       if (const auto symbolId = findSymbolId(symbols_, symbol))
@@ -291,26 +309,41 @@ class RankedMergeEncoder {
   std::vector<PairMerge> adjacentPairMerges_;
 };
 
-StringKeyMap<uint32_t> buildWordToWholeWordSymbolId(
+wdym::AffixesToWordToSymbolId buildAffixesToWordToSymbolId(
     const wdym::BytePairEncodingSettings& settings,
     const StringKeySet& symbols
 ) {
-  StringKeyMap<uint32_t> wordToWholeWordSymbolId;
+  std::set<WordAffixes> possibleAffixes;
+  for (
+      const WordPosition position :
+      {WordPosition{.isFirstWord = false, .isLastWord = false},
+       WordPosition{.isFirstWord = true, .isLastWord = false},
+       WordPosition{.isFirstWord = false, .isLastWord = true},
+       WordPosition{.isFirstWord = true, .isLastWord = true}}
+  )
+    possibleAffixes.insert(getWordAffixes(settings, position));
+
+  wdym::AffixesToWordToSymbolId affixesToWordToSymbolId;
 
   for (uint32_t symbolId = 0; symbolId < symbols.size(); ++symbolId) {
     const std::string_view symbol = symbols.values()[symbolId];
 
-    if (symbol.size() > settings.wordPrefix.size() + settings.wordSuffix.size() &&
-        symbol.starts_with(settings.wordPrefix) &&
-        symbol.ends_with(settings.wordSuffix)) {
-      std::string_view word = symbol;
-      word.remove_prefix(settings.wordPrefix.size());
-      word.remove_suffix(settings.wordSuffix.size());
-      wordToWholeWordSymbolId.emplace(word, symbolId);
+    for (const WordAffixes affixes : possibleAffixes) {
+      const std::string_view prefix = affixes.hasPrefix ? settings.wordPrefix : "";
+      const std::string_view suffix = affixes.hasSuffix ? settings.wordSuffix : "";
+
+      if (symbol.size() > prefix.size() + suffix.size() &&
+          symbol.starts_with(prefix) &&
+          symbol.ends_with(suffix)) {
+        std::string_view word = symbol;
+        word.remove_prefix(prefix.size());
+        word.remove_suffix(suffix.size());
+        affixesToWordToSymbolId[affixes].emplace(word, symbolId);
+      }
     }
   }
 
-  return wordToWholeWordSymbolId;
+  return affixesToWordToSymbolId;
 }
 
 StringKeyMap<uint32_t> buildMarkupTokenToTokenId(
@@ -365,7 +398,7 @@ class BytePairEncodingTrainer {
   explicit BytePairEncodingTrainer(const wdym::BytePairEncodingSettings& settings)
       : settings_(settings) {}
 
-  void registerAlphabet(const StringKeyMap<uint64_t>& wordToCount) {
+  void registerAlphabet(const AffixesToWordToCount& affixesToWordToCount) {
     // Instead of immediately generating symbol IDs for each character, we first
     // collect the characters into a set and generate the IDs from it once sorted.
     // This gives characters the same IDs no matter the order of words, lines or
@@ -382,8 +415,9 @@ class BytePairEncodingTrainer {
     else if (const auto* token = std::get_if<std::string>(&settings_.unknownCharacterFallback))
       addToAlphabet(*token);
 
-    for (const auto& [word, _] : wordToCount)
-      splitWordSymbols(word, settings_, addToAlphabet, true);
+    for (const auto& [affixes, wordToCount] : affixesToWordToCount)
+      for (const auto& [word, _] : wordToCount)
+        splitWordSymbols(word, affixes, settings_, addToAlphabet, true);
 
     auto sortedAlphabet = std::move(alphabet).extract();
     std::ranges::sort(sortedAlphabet);
@@ -392,25 +426,28 @@ class BytePairEncodingTrainer {
       setAndGetSymbolId(symbol);
   }
 
-  void buildInitialPairs(const StringKeyMap<uint64_t>& wordToCount) {
-    words_.reserve(wordToCount.size());
+  void buildInitialPairs(const AffixesToWordToCount& affixesToWordToCount) {
+    for (const auto& [affixes, wordToCount] : affixesToWordToCount) {
+      for (const auto& [text, count] : wordToCount) {
+        const auto wordIndex = words_.size();
+        auto& word = words_.emplace_back(Word{.symbols = {}, .count = count});
 
-    for (const auto& [text, count] : wordToCount) {
-      const auto wordIndex = words_.size();
-      auto& word = words_.emplace_back(Word{.symbols = {}, .count = count});
+        // This is the least upper bound on the total number of unicode characters, which occurs
+        // when all characters are single-byte unicode characters and there is a separate prefix and
+        // suffix
+        word.symbols.reserve(text.size() + 2);
+        splitWordSymbols(text, affixes, settings_, [&](std::string_view symbol) {
+          word.symbols.push_back(setAndGetSymbolId(symbol));
+        });
 
-      // This is the least upper bound on the total number of unicode characters, which occurs when
-      // all characters are single-byte unicode characters and there is a separate prefix and suffix
-      word.symbols.reserve(text.size() + 2);
-      splitWordSymbols(text, settings_, [&](std::string_view symbol) {
-        word.symbols.push_back(setAndGetSymbolId(symbol));
-      });
+        for (size_t symbolIndex = 0; symbolIndex + 1 < word.symbols.size(); ++symbolIndex) {
+          const auto key = getPairKey(word.symbols[symbolIndex], word.symbols[symbolIndex + 1]);
+          pairToCount_[key] += word.count;
 
-      for (size_t symbolIndex = 0; symbolIndex + 1 < word.symbols.size(); ++symbolIndex) {
-        const auto key = getPairKey(word.symbols[symbolIndex], word.symbols[symbolIndex + 1]);
-        pairToCount_[key] += word.count;
-
-        pushBackIfEmptyOrNotEqualToLast(pairToWordIndices_[key], static_cast<uint32_t>(wordIndex));
+          pushBackIfEmptyOrNotEqualToLast(
+              pairToWordIndices_[key], static_cast<uint32_t>(wordIndex)
+          );
+        }
       }
     }
 
@@ -546,9 +583,13 @@ BytePairEncoding::BytePairEncoding(
       tokenIdToTokenSource_(
           buildTokenIdToTokenSource(symbols_, symbolIdToTokenId_, markupTokenToTokenId_)
       ),
-      wordToWholeWordSymbolId_(buildWordToWholeWordSymbolId(settings_, symbols_)) {}
+      affixesToWordToSymbolId_(buildAffixesToWordToSymbolId(settings_, symbols_)) {}
 
-std::span<const uint32_t> BytePairEncoding::WordCache::find(std::string_view word, uint64_t hash) {
+std::span<const uint32_t> BytePairEncoding::WordCache::find(
+    std::string_view word,
+    WordAffixes affixes,
+    uint64_t hash
+) {
   static_assert(WAYS_PER_SET == 2);
 
   if (word.size() > MAX_WORD_SIZE)
@@ -559,6 +600,8 @@ std::span<const uint32_t> BytePairEncoding::WordCache::find(std::string_view wor
   for (size_t way = 0; way < set.entries.size(); ++way) {
     auto& entry = set.entries[way];
     if (entry.tokenIdCount == 0 ||
+        entry.hasPrefix != affixes.hasPrefix ||
+        entry.hasSuffix != affixes.hasSuffix ||
         entry.wordSize != word.size() ||
         !std::ranges::equal(std::span(entry.word).first(word.size()), word))
       continue;
@@ -574,6 +617,7 @@ std::span<const uint32_t> BytePairEncoding::WordCache::find(std::string_view wor
 
 void BytePairEncoding::WordCache::insert(
     std::string_view word,
+    WordAffixes affixes,
     uint64_t hash,
     std::span<const uint32_t> tokenIds
 ) {
@@ -595,6 +639,8 @@ void BytePairEncoding::WordCache::insert(
   insertionEntry.wordSize = static_cast<uint8_t>(word.size());
   insertionEntry.tokenIdCount = static_cast<uint8_t>(tokenIds.size());
   insertionEntry.isMostRecentlyUsed = true;
+  insertionEntry.hasPrefix = affixes.hasPrefix;
+  insertionEntry.hasSuffix = affixes.hasSuffix;
 
   std::ranges::copy(word, insertionEntry.word.begin());
   std::ranges::copy(tokenIds, insertionEntry.tokenIds.begin());
@@ -617,11 +663,12 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
     return trainer.symbols.size() + validatedSettings.markupTokens.size();
   };
 
-  // MEMORY OPTIMIZATION: separate scope to free up wordToCount once done with it
+  // MEMORY OPTIMIZATION: separate scope to free up affixesToWordToCount once done with it
   {
-    auto wordToCount = getWordToCount(std::move(texts), normalizer, validatedSettings);
+    auto affixesToWordToCount =
+        getAffixesToWordToCount(std::move(texts), normalizer, validatedSettings);
 
-    trainer.registerAlphabet(wordToCount);
+    trainer.registerAlphabet(affixesToWordToCount);
 
     if (std::cmp_greater(vocabularySize(), options.maxVocabularySize))
       throw std::invalid_argument(
@@ -632,7 +679,7 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
           )
       );
 
-    trainer.buildInitialPairs(wordToCount);
+    trainer.buildInitialPairs(affixesToWordToCount);
   }
 
   while (std::cmp_less(vocabularySize(), options.maxVocabularySize)) {
@@ -686,29 +733,32 @@ void BytePairEncoding::encodeNormalized(
       settings_, symbols_, pairKeyToMergedSymbolId_, symbolIdToTokenId_, findFallbackTokenId()
   );
 
-  splitWords(text, settings_.wordDelimiter, [&](std::string_view word) {
-    const auto wordHash = wordToWholeWordSymbolId_.hash_for(word);
+  splitWords(text, settings_.wordDelimiter, [&](std::string_view word, WordPosition position) {
+    const WordAffixes affixes = getWordAffixes(settings_, position);
+    const auto& wordToSymbolId = affixesToWordToSymbolId_[affixes];
+    const auto wordHash = wordToSymbolId.hash_for(word);
 
-    if (const auto it = wordToWholeWordSymbolId_.find(word, wordHash);
-        it != wordToWholeWordSymbolId_.end()) {
+    if (const auto it = wordToSymbolId.find(word, wordHash); it != wordToSymbolId.end()) {
       tokenIds.push_back(symbolIdToTokenId_[it->second]);
       return;
     }
 
     if (!cache.has_value()) {
-      rankedMergeEncoder.encode(word, tokenIds);
+      rankedMergeEncoder.encode(word, affixes, tokenIds);
       return;
     }
 
-    if (const auto cachedTokenIds = cache->find(word, wordHash.m_mixed_hash);
+    if (const auto cachedTokenIds = cache->find(word, affixes, wordHash.m_mixed_hash);
         !cachedTokenIds.empty()) {
       tokenIds.append_range(cachedTokenIds);
       return;
     }
 
     const auto wordFirstTokenIdIndex = tokenIds.size();
-    rankedMergeEncoder.encode(word, tokenIds);
-    cache->insert(word, wordHash.m_mixed_hash, std::span(tokenIds).subspan(wordFirstTokenIdIndex));
+    rankedMergeEncoder.encode(word, affixes, tokenIds);
+    cache->insert(
+        word, affixes, wordHash.m_mixed_hash, std::span(tokenIds).subspan(wordFirstTokenIdIndex)
+    );
   });
 }
 
@@ -799,10 +849,18 @@ std::string BytePairEncoding::decodeSymbolText(
     std::string_view symbolText,
     const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
-  if (decodeOptions.removeFirstWordPrefix && symbolText.starts_with(settings_.wordPrefix))
+  // when the word prefix is present despite omitFirstWordPrefix = true, it means that it was
+  // inserted another way and should be kept
+  if (decodeOptions.removeFirstWordPrefix &&
+      !settings_.omitFirstWordPrefix &&
+      symbolText.starts_with(settings_.wordPrefix))
     symbolText.remove_prefix(settings_.wordPrefix.size());
 
-  if (decodeOptions.removeLastWordSuffix && symbolText.ends_with(settings_.wordSuffix))
+  // likewise, when the word suffix is present despite omitLastWordSuffix = true, it means that it
+  // was inserted another way and should be kept
+  if (decodeOptions.removeLastWordSuffix &&
+      !settings_.omitLastWordSuffix &&
+      symbolText.ends_with(settings_.wordSuffix))
     symbolText.remove_suffix(settings_.wordSuffix.size());
 
   std::string text;
