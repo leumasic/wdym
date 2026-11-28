@@ -32,7 +32,7 @@ class ByteLevelBPETokenizer
  private:
   static ByteLevelBPETokenizer trainFromTexts(
       TextStream texts,
-      const TrainOptions& options,
+      const TrainOptions& trainOptions,
       const Settings& settings,
       Normalizer normalizer
   );

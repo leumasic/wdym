@@ -9,7 +9,7 @@ ByteLevelBPETokenizer::ByteLevelBPETokenizer(Normalizer normalizer)
 
 ByteLevelBPETokenizer ByteLevelBPETokenizer::trainFromTexts(
     TextStream texts,
-    const TrainOptions& options,
+    const TrainOptions& trainOptions,
     const Settings& settings,
     Normalizer normalizer
 ) {

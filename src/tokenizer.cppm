@@ -51,40 +51,42 @@ class TokenizerBase {
 
   static Derived train(
       TextStream texts,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return Derived::trainFromTexts(std::move(texts), options, settings, Normalizer(normalization));
+    return Derived::trainFromTexts(
+        std::move(texts), trainOptions, settings, Normalizer(normalization)
+    );
   }
 
   template <std::ranges::input_range Texts>
     requires std::convertible_to<std::ranges::range_reference_t<Texts>, std::string_view>
   static Derived train(
       Texts&& texts,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamTexts(texts), options, settings, normalization);
+    return train(streamTexts(texts), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFiles(
       const std::filesystem::path& file,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return trainFromFiles(std::span(&file, 1), options, settings, normalization);
+    return trainFromFiles(std::span(&file, 1), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFiles(
       std::initializer_list<std::filesystem::path> files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFiles(files), options, settings, normalization);
+    return train(streamFiles(files), trainOptions, settings, normalization);
   }
 
   template <std::ranges::input_range Files>
@@ -92,29 +94,29 @@ class TokenizerBase {
              (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
   static Derived trainFromFiles(
       Files&& files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFiles(files), options, settings, normalization);
+    return train(streamFiles(files), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFileLines(
       const std::filesystem::path& file,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return trainFromFileLines(std::span(&file, 1), options, settings, normalization);
+    return trainFromFileLines(std::span(&file, 1), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFileLines(
       std::initializer_list<std::filesystem::path> files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFileLines(files), options, settings, normalization);
+    return train(streamFileLines(files), trainOptions, settings, normalization);
   }
 
   template <std::ranges::input_range Files>
@@ -122,11 +124,11 @@ class TokenizerBase {
              (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
   static Derived trainFromFileLines(
       Files&& files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFileLines(files), options, settings, normalization);
+    return train(streamFileLines(files), trainOptions, settings, normalization);
   }
 
   void save(const std::filesystem::path& path) const {
@@ -225,12 +227,12 @@ class TokenizerBase {
     static_assert(
         requires(
             TextStream texts,
-            const TrainOptionsType& options,
+            const TrainOptionsType& trainOptions,
             const SettingsType& settings,
             Normalizer normalizer
         ) {
           {
-            Derived::trainFromTexts(std::move(texts), options, settings, std::move(normalizer))
+            Derived::trainFromTexts(std::move(texts), trainOptions, settings, std::move(normalizer))
           } -> std::same_as<Derived>;
         },
         "tokenizers must implement trainFromTexts"

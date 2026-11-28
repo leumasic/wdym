@@ -193,7 +193,7 @@ class BytePairEncoding : public TokenizerBase<
 
   static BytePairEncoding trainFromTexts(
       TextStream texts,
-      const TrainOptions& options,
+      const TrainOptions& trainOptions,
       const Settings& settings,
       Normalizer normalizer
   );
