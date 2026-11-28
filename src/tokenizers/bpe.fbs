@@ -1,23 +1,51 @@
+include "inline_token.fbs";
 include "markup_token.fbs";
 
 namespace wdym.schema;
 
 table ByteFallback {}
 
+table DropCharacter {}
+
 union UnknownCharacterFallback {
   ByteFallback,
-  SymbolFallback: string,
-  MarkupTokenFallback: string
+  MarkupTokenFallback: string,
+  DropCharacter
+}
+
+enum WordDelimiterAttachment : ubyte {
+  NextWord,
+  PreviousWord
+}
+
+enum ExtraWordDelimiters : ubyte {
+  Drop,
+  KeepWithWord,
+  KeepAsOwnWord
+}
+
+table JoinedDelimiterPlacement {
+  word_delimiter_attachment: WordDelimiterAttachment;
+  extra_word_delimiters: ExtraWordDelimiters = KeepAsOwnWord;
+  add_word_delimiter_at_text_edge: bool = true;
+}
+
+table LoneDelimiterPlacement {
+  drop_extra_word_delimiters: bool;
+}
+
+union WordDelimiterPlacement {
+  JoinedDelimiterPlacement,
+  LoneDelimiterPlacement
+}
+
+table WordSplittingSettings {
+  word_delimiter: string;
+  word_delimiter_placement: WordDelimiterPlacement;
 }
 
 table BytePairEncodingSettings {
-  word_delimiter: string;
-  word_prefix: string;
-  word_suffix: string;
-  omit_first_word_prefix: bool;
-  omit_last_word_suffix: bool;
-  adjoin_prefix: bool;
-  adjoin_suffix: bool;
+  word_splitting: WordSplittingSettings;
   unknown_character_fallback: UnknownCharacterFallback;
 }
 
@@ -42,5 +70,6 @@ table BytePairEncoding {
 
   // Stored here instead of (redundantly) in BytePairEncodingSettings because
   // token ids tied to the tokenizer only come after building it
+  inline_tokens: [InlineToken];
   markup_tokens: [MarkupToken];
 }

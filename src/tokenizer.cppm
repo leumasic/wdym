@@ -7,6 +7,7 @@ export module wdym:tokenizer;
 
 import std;
 import :normalization;
+import :utf8;
 
 export namespace wdym {
 using TextStream = std::generator<std::string_view>;
@@ -240,4 +241,23 @@ class TokenizerBase {
   };
 };
 
+}  // namespace wdym
+
+namespace wdym {
+inline void validateTokens(std::string_view settingName, const std::vector<std::string>& tokens) {
+  for (const std::string_view token : tokens) {
+    if (token.empty())
+      throw std::invalid_argument(std::format("{} contains an empty token", settingName));
+
+    if (!isValidUtf8(token))
+      throw std::invalid_argument(
+          std::format("{} contains {:?}, which is not valid UTF-8", settingName, token)
+      );
+
+    if (token.contains('\0'))
+      throw std::invalid_argument(
+          std::format("{} contains {:?}, which has disallowed U+0000", settingName, token)
+      );
+  }
+}
 }  // namespace wdym
