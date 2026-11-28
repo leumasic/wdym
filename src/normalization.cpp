@@ -1,7 +1,3 @@
-module;
-
-#include <darts.h>
-
 module wdym;
 
 import std.compat;
@@ -38,9 +34,7 @@ std::optional<ReplacementRuleMatch> findReplacementRuleMatch(
           .output = getRuleOutput(step, longestInputMatch->keyIndex),
       };
 
-    // We assume that invalid utf8 characters have been removed from text so
-    // that the lead byte's purported unicode sequence length is accurate
-    position += std::max(1, std::countl_one(static_cast<unsigned char>(text[position])));
+    ++position;
   }
 
   return std::nullopt;
@@ -84,25 +78,15 @@ wdym::CompiledNormalizationStep compileNormalizationStep(const wdym::Normalizati
   auto sortedRules = step.rules;
   std::ranges::sort(sortedRules, {}, &wdym::ReplacementRule::input);
 
-  std::vector<const char*> inputs;
-  std::vector<size_t> inputSizes;
   compiledStep.outputOffsets.push_back(0);
 
   for (const wdym::ReplacementRule& rule : sortedRules) {
-    inputs.push_back(rule.input.data());
-    inputSizes.push_back(rule.input.size());
-
     compiledStep.outputs.append(rule.output);
     compiledStep.outputOffsets.push_back(static_cast<uint32_t>(compiledStep.outputs.size()));
   }
 
-  Darts::DoubleArray trie;
-  trie.build(inputs.size(), inputs.data(), inputSizes.data());
-
-  // The size of each darts unit is 4 bytes
-  // See https://github.com/s-yata/darts-clone/blob/master/doc/en/Interface.md#get-size
-  const auto* trieUnits = static_cast<const uint32_t*>(trie.array());
-  compiledStep.trieUnits.assign(trieUnits, trieUnits + trie.size());
+  compiledStep.trieUnits =
+      wdym::buildTrieUnits(sortedRules | std::views::transform(&wdym::ReplacementRule::input));
 
   return compiledStep;
 }

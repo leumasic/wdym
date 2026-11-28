@@ -73,6 +73,14 @@ inline Utf8SequenceValidity checkUtf8SequenceValidity(std::string_view text) {
   return {.validLength = expectedLength, .isValid = true};
 }
 
+inline std::string_view getNextCharacter(std::string_view text) {
+  if (isAsciiByte(text[0]))
+    return text.substr(0, 1);
+
+  const auto sequenceValidity = checkUtf8SequenceValidity(text);
+  return text.substr(0, sequenceValidity.isValid ? sequenceValidity.validLength : 1);
+}
+
 /**
  * Returns the position of the first non-ASCII byte at or after position,
  * or text.size() if there is none.

@@ -1,3 +1,7 @@
+module;
+
+#include <darts.h>
+
 module wdym:double_array_trie;
 
 import std;
@@ -103,10 +107,28 @@ void splitAtLongestPrefixMatches(
   onUnmatchedText(text.substr(unmatchedTextStart));
 }
 
+std::vector<std::uint32_t> buildTrieUnits(std::ranges::forward_range auto&& sortedKeys) {
+  std::vector<const char*> keys;
+  std::vector<std::size_t> keySizes;
+
+  for (const std::string_view key : sortedKeys) {
+    keys.push_back(key.data());
+    keySizes.push_back(key.size());
+  }
+
+  if (keys.empty())
+    return {};
+
+  Darts::DoubleArray trie;
+  trie.build(keys.size(), keys.data(), keySizes.data());
+
+  const auto* trieUnits = static_cast<const std::uint32_t*>(trie.array());
+  return std::vector<std::uint32_t>(trieUnits, trieUnits + trie.size());
+}
+
 inline bool isValidTrie(std::span<const std::uint32_t> trieUnits, std::size_t keyCount) {
   constexpr std::size_t BLOCK_SIZE = 256;
-  if (trieUnits.empty() ||
-      trieUnits.size() % BLOCK_SIZE != 0)
+  if (trieUnits.empty() || trieUnits.size() % BLOCK_SIZE != 0)
     return false;
 
   for (std::size_t position = 0; position < trieUnits.size(); ++position) {
