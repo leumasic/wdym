@@ -71,6 +71,38 @@ inline std::optional<LongestPrefixMatch> findLongestPrefixMatch(
   return longestPrefixMatch;
 }
 
+void splitAtLongestPrefixMatches(
+    std::span<const std::uint32_t> trieUnits,
+    std::string_view text,
+    std::invocable<std::string_view> auto&& onUnmatchedText,
+    std::invocable<std::string_view> auto&& onMatchedKey
+) {
+  if (trieUnits.empty()) {
+    onUnmatchedText(text);
+    return;
+  }
+
+  std::size_t unmatchedTextStart = 0;
+  std::size_t position = 0;
+
+  while (position < text.size()) {
+    const auto longestPrefixMatch = findLongestPrefixMatch(trieUnits, text.substr(position));
+
+    if (!longestPrefixMatch.has_value()) {
+      ++position;
+      continue;
+    }
+
+    onUnmatchedText(text.substr(unmatchedTextStart, position - unmatchedTextStart));
+    onMatchedKey(text.substr(position, longestPrefixMatch->prefixSize));
+
+    position += longestPrefixMatch->prefixSize;
+    unmatchedTextStart = position;
+  }
+
+  onUnmatchedText(text.substr(unmatchedTextStart));
+}
+
 inline bool isValidTrie(std::span<const std::uint32_t> trieUnits, std::size_t keyCount) {
   constexpr std::size_t BLOCK_SIZE = 256;
   if (trieUnits.empty() ||
