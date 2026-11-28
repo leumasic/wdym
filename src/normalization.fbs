@@ -9,6 +9,6 @@ table NormalizationStep {
 
 table Normalizer {
   /// Present means replacing invalid utf8. Absent means keeping invalid utf8.
-  invalid_utf8_replacement: string;
+  invalid_utf8_fallback: string;
   steps: [NormalizationStep];
 }

@@ -79,7 +79,7 @@ Normalizer readNormalizer(const schema::Tokenizer& tokenizer) {
   InvalidUtf8Fallback invalidUtf8Fallback = KeepInvalidUtf8{};
 
   if (const schema::Normalizer* normalizerTable = tokenizer.normalizer()) {
-    if (const flatbuffers::String* replacement = normalizerTable->invalid_utf8_replacement())
+    if (const flatbuffers::String* replacement = normalizerTable->invalid_utf8_fallback())
       invalidUtf8Fallback = std::string(replacement->string_view());
 
     if (normalizerTable->steps() != nullptr)
