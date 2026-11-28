@@ -1,6 +1,40 @@
-module wdym:word_splitting;
+export module wdym:word_splitting;
 
-import std;
+import std.compat;
+
+export namespace wdym {
+enum class WordDelimiterAttachment : uint8_t {
+  NextWord,
+  PreviousWord,
+};
+
+enum class ExtraWordDelimiters : uint8_t {
+  Drop,
+  KeepWithWord,
+  KeepAsOwnWord,
+};
+
+struct JoinedDelimiterPlacement {
+  WordDelimiterAttachment wordDelimiterAttachment = WordDelimiterAttachment::NextWord;
+  ExtraWordDelimiters extraWordDelimiters = ExtraWordDelimiters::KeepAsOwnWord;
+  bool addWordDelimiterAtTextEdge = true;
+
+  bool operator==(const JoinedDelimiterPlacement&) const = default;
+};
+
+struct LoneDelimiterPlacement {
+  bool dropExtraWordDelimiters = false;
+
+  bool operator==(const LoneDelimiterPlacement&) const = default;
+};
+
+struct WordSplittingSettings {
+  std::string wordDelimiter = " ";
+  std::variant<JoinedDelimiterPlacement, LoneDelimiterPlacement> wordDelimiterPlacement = {};
+
+  bool operator==(const WordSplittingSettings&) const = default;
+};
+}  // namespace wdym
 
 namespace wdym {
 struct WordPosition {

@@ -17,12 +17,16 @@ concept Tokenizer = requires(
     std::span<const std::byte> bytes,
     std::string_view text,
     std::span<const std::uint32_t> tokenIds,
+    std::uint32_t tokenId,
+    const typename T::EncodeOptions& encodeOptions,
     const typename T::DecodeOptions& decodeOptions
 ) {
   { tokenizer.toBytes() } -> std::same_as<std::vector<std::byte>>;
   { T::fromBytes(bytes) } -> std::same_as<T>;
   { tokenizer.encode(text) } -> std::same_as<std::vector<std::uint32_t>>;
+  { tokenizer.encode(text, encodeOptions) } -> std::same_as<std::vector<std::uint32_t>>;
   { tokenizer.decode(tokenIds, decodeOptions) } -> std::same_as<std::string>;
+  { tokenizer.idToToken(tokenId) } -> std::same_as<std::optional<std::string_view>>;
   { tokenizer.tokenToId(text) } -> std::same_as<std::optional<std::uint32_t>>;
   { tokenizer.markupTokenToId(text) } -> std::same_as<std::optional<std::uint32_t>>;
 };
@@ -79,13 +83,43 @@ class TokenizerBase {
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFileLines(files), options, settings, normalization);
+    return train(streamFiles(files), options, settings, normalization);
   }
 
   template <std::ranges::input_range Files>
     requires std::convertible_to<std::ranges::range_reference_t<Files>, std::filesystem::path> &&
              (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
   static Derived trainFromFiles(
+      Files&& files,
+      const TrainOptionsType& options = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return train(streamFiles(files), options, settings, normalization);
+  }
+
+  static Derived trainFromFileLines(
+      const std::filesystem::path& file,
+      const TrainOptionsType& options = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return trainFromFileLines(std::span(&file, 1), options, settings, normalization);
+  }
+
+  static Derived trainFromFileLines(
+      std::initializer_list<std::filesystem::path> files,
+      const TrainOptionsType& options = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return train(streamFileLines(files), options, settings, normalization);
+  }
+
+  template <std::ranges::input_range Files>
+    requires std::convertible_to<std::ranges::range_reference_t<Files>, std::filesystem::path> &&
+             (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
+  static Derived trainFromFileLines(
       Files&& files,
       const TrainOptionsType& options = {},
       const SettingsType& settings = {},
@@ -143,6 +177,29 @@ class TokenizerBase {
   }
 
   template <typename Files>
+  static TextStream streamFiles(Files& files) {
+    std::string text;
+
+    for (const std::filesystem::path& path : files) {
+      std::ifstream file(path, std::ios::binary);
+      if (!file.is_open())
+        throw std::filesystem::filesystem_error(
+            "could not open training file", path, std::error_code(errno, std::generic_category())
+        );
+
+      text.resize(std::filesystem::file_size(path));
+      file.read(text.data(), static_cast<std::streamsize>(text.size()));
+
+      if (!file)
+        throw std::filesystem::filesystem_error(
+            "could not read training file", path, std::error_code(errno, std::generic_category())
+        );
+
+      co_yield std::string_view(text);
+    }
+  }
+
+  template <typename Files>
   static TextStream streamFileLines(Files& files) {
     std::string line;
 
@@ -154,9 +211,8 @@ class TokenizerBase {
         );
 
       while (std::getline(file, line)) {
-        // add newline delimiter back for tokenizers that train with this added information
-        if (!file.eof())
-          line.push_back('\n');
+        if (line.ends_with('\r'))
+          line.pop_back();
 
         co_yield std::string_view(line);
       }

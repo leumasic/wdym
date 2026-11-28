@@ -29,7 +29,10 @@ ByteLevelBPETokenizer ByteLevelBPETokenizer::fromBytes(std::span<const std::byte
   return ByteLevelBPETokenizer(Normalizer(NormalizationSettings{}));
 }
 
-std::vector<std::uint32_t> ByteLevelBPETokenizer::encode(std::string_view text) const {
+std::vector<std::uint32_t> ByteLevelBPETokenizer::encode(
+    std::string_view text,
+    const EncodeOptions& options
+) const {
   // TODO
   return {};
 }
@@ -40,6 +43,11 @@ std::string ByteLevelBPETokenizer::decode(
 ) const {
   // TODO
   return {};
+}
+
+std::optional<std::string_view> ByteLevelBPETokenizer::idToToken(std::uint32_t tokenId) const {
+  // TODO
+  return std::nullopt;
 }
 
 std::optional<std::uint32_t> ByteLevelBPETokenizer::tokenToId(std::string_view token) const {

@@ -87,6 +87,7 @@ target_sources(wdym PUBLIC
     src/markup_token.cppm
     src/normalization.cppm
     src/word_splitting.cppm
+    src/training_rules.cppm
     src/tokenizer.cppm
     src/tokenizers/bpe.cppm
     src/tokenizers/byte_level_bpe.cppm)
