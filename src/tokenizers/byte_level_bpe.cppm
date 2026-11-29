@@ -10,7 +10,7 @@ struct ByteLevelBPETrainOptions {
 };
 
 class ByteLevelBPETokenizer
-    : public TokenizerBase<ByteLevelBPETokenizer, ByteLevelBPETrainOptions> {
+    : public TokenizerBase<ByteLevelBPETokenizer, std::monostate, ByteLevelBPETrainOptions> {
   friend TokenizerBase;
 
  public:

@@ -34,9 +34,8 @@ concept Tokenizer = requires(
 
 template <
     typename Derived,
-    // TODO make settings 2nd template param
-    typename TrainOptionsType = std::monostate,
     typename SettingsType = std::monostate,
+    typename TrainOptionsType = std::monostate,
     typename EncodeOptionsType = std::monostate,
     typename DecodeOptionsType = std::monostate>
 class TokenizerBase {

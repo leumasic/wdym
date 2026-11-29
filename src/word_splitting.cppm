@@ -5,6 +5,7 @@ import :containers;
 import :double_array_trie;
 import :normalization;
 import :tokenizer;
+import :utf8;
 
 export namespace wdym {
 enum class WordDelimiterAttachment : uint8_t {
@@ -269,6 +270,20 @@ void splitWords(
       },
       settings.wordDelimiterPlacement
   );
+}
+
+void splitWordSymbols(
+    std::string_view word,
+    std::string_view delimiter,
+    std::invocable<std::string_view> auto&& onSymbol
+) {
+  while (!word.empty()) {
+    const auto symbol =
+        word.starts_with(delimiter) ? word.substr(0, delimiter.size()) : getNextCharacter(word);
+    word.remove_prefix(symbol.size());
+
+    onSymbol(symbol);
+  }
 }
 
 // TODO: make use of multithreading

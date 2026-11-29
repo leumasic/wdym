@@ -25,6 +25,7 @@ using wdym::isSymbolAllowedByCharacterClasses;
 using wdym::pushBackIfEmptyOrNotEqualToLast;
 using wdym::splitAtLongestPrefixMatches;
 using wdym::splitWords;
+using wdym::splitWordSymbols;
 using wdym::StringKeyMap;
 using wdym::StringKeySet;
 using wdym::validateCharacterClasses;
@@ -58,20 +59,6 @@ uint32_t getRightSymbolId(uint64_t pairKey) {
 
 uint64_t getPairKey(uint32_t left, uint32_t right) {
   return (uint64_t{left} << 32) | right;
-}
-
-void splitWordSymbols(
-    std::string_view word,
-    std::string_view delimiter,
-    std::invocable<std::string_view> auto&& onSymbol
-) {
-  while (!word.empty()) {
-    const auto symbol =
-        word.starts_with(delimiter) ? word.substr(0, delimiter.size()) : getNextCharacter(word);
-    word.remove_prefix(symbol.size());
-
-    onSymbol(symbol);
-  }
 }
 
 // TODO: see if we can use tokenToId method instead

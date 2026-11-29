@@ -65,8 +65,8 @@ struct BytePairEncodingDecodeOptions {
 
 class BytePairEncoding : public TokenizerBase<
                              BytePairEncoding,
-                             BytePairEncodingTrainOptions,
                              BytePairEncodingSettings,
+                             BytePairEncodingTrainOptions,
                              BytePairEncodingEncodeOptions,
                              BytePairEncodingDecodeOptions> {
   friend TokenizerBase;
