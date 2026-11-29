@@ -47,7 +47,7 @@ struct LongestPrefixMatch {
   std::uint32_t keyIndex;
 };
 
-inline std::optional<LongestPrefixMatch> findLongestPrefixMatch(
+inline std::optional<LongestPrefixMatch> getLongestPrefixMatch(
     // Trie units, as built by darts-clone which encodes base and check lists
     // expected of double-array tries
     std::span<const std::uint32_t> trieUnits,
@@ -90,7 +90,7 @@ void splitAtLongestPrefixMatches(
   std::size_t position = 0;
 
   while (position < text.size()) {
-    const auto longestPrefixMatch = findLongestPrefixMatch(trieUnits, text.substr(position));
+    const auto longestPrefixMatch = getLongestPrefixMatch(trieUnits, text.substr(position));
 
     if (!longestPrefixMatch.has_value()) {
       ++position;

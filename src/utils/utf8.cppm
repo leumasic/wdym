@@ -3,6 +3,8 @@ module wdym:utf8;
 import std;
 
 namespace wdym {
+inline constexpr char32_t MAX_CODE_POINT = 0x10FFFF;
+
 struct Utf8SequenceValidity {
   std::size_t validLength;
   bool isValid;
@@ -81,6 +83,30 @@ inline std::string_view getNextCharacter(std::string_view text) {
   return text.substr(0, sequenceValidity.isValid ? sequenceValidity.validLength : 1);
 }
 
+inline std::size_t getCharacterCount(std::string_view text) {
+  std::size_t characterCount = 0;
+
+  while (!text.empty()) {
+    text.remove_prefix(getNextCharacter(text).size());
+    ++characterCount;
+  }
+
+  return characterCount;
+}
+
+inline char32_t getCodePoint(std::string_view character) {
+  const auto leadingByte = static_cast<unsigned char>(character[0]);
+  if (character.size() == 1)
+    return leadingByte;
+
+  const auto leadByteMask = 0xFF >> (character.size() + 1);
+  char32_t codePoint = leadingByte & leadByteMask;
+  for (const char continuationByte : character.substr(1))
+    codePoint = (codePoint << 6) | (static_cast<unsigned char>(continuationByte) & 0x3F);
+
+  return codePoint;
+}
+
 /**
  * Returns the position of the first non-ASCII byte at or after position,
  * or text.size() if there is none.
@@ -105,7 +131,7 @@ inline std::size_t findNonAsciiPosition(std::string_view text, std::size_t posit
   return position;
 }
 
-inline std::optional<InvalidUtf8SequenceLocation> findInvalidUtf8SequenceLocation(
+inline std::optional<InvalidUtf8SequenceLocation> getInvalidUtf8SequenceLocation(
     std::string_view text,
     std::size_t position
 ) {
@@ -126,7 +152,7 @@ inline std::optional<InvalidUtf8SequenceLocation> findInvalidUtf8SequenceLocatio
 }
 
 inline bool isValidUtf8(std::string_view text) {
-  return !findInvalidUtf8SequenceLocation(text, 0).has_value();
+  return !getInvalidUtf8SequenceLocation(text, 0).has_value();
 }
 
 inline bool replaceInvalidUtf8(
@@ -138,7 +164,7 @@ inline bool replaceInvalidUtf8(
   std::size_t nextCopyPosition = 0;
 
   while (
-      const auto invalidSequenceLocation = findInvalidUtf8SequenceLocation(text, nextCopyPosition)
+      const auto invalidSequenceLocation = getInvalidUtf8SequenceLocation(text, nextCopyPosition)
   ) {
     normalizedBuffer.append(
         text.substr(nextCopyPosition, invalidSequenceLocation->position - nextCopyPosition)

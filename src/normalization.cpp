@@ -18,14 +18,14 @@ std::string_view getRuleOutput(const wdym::CompiledNormalizationStep& step, size
       .substr(outputStart, step.outputOffsets[ruleIndex + 1] - outputStart);
 }
 
-std::optional<ReplacementRuleMatch> findReplacementRuleMatch(
+std::optional<ReplacementRuleMatch> getReplacementRuleMatch(
     std::string_view text,
     size_t position,
     const wdym::CompiledNormalizationStep& step
 ) {
   while (position < text.size()) {
     const auto longestInputMatch =
-        wdym::findLongestPrefixMatch(step.trieUnits, text.substr(position));
+        wdym::getLongestPrefixMatch(step.trieUnits, text.substr(position));
 
     if (longestInputMatch.has_value())
       return ReplacementRuleMatch{
@@ -51,7 +51,7 @@ bool replaceRuleMatches(
   normalizedBuffer.clear();
   size_t nextCopyPosition = 0;
 
-  while (const auto replacementRuleMatch = findReplacementRuleMatch(text, nextCopyPosition, step)) {
+  while (const auto replacementRuleMatch = getReplacementRuleMatch(text, nextCopyPosition, step)) {
     normalizedBuffer.append(
         text.substr(nextCopyPosition, replacementRuleMatch->position - nextCopyPosition)
     );

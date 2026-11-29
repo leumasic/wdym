@@ -50,12 +50,14 @@ FetchContent_MakeAvailable(flatbuffers)
 
 set(WDYM_SCHEMAS
   ${PROJECT_SOURCE_DIR}/src/normalization.fbs
+  ${PROJECT_SOURCE_DIR}/src/inline_token.fbs
   ${PROJECT_SOURCE_DIR}/src/markup_token.fbs
   ${PROJECT_SOURCE_DIR}/src/tokenizers/bpe.fbs
   ${PROJECT_SOURCE_DIR}/src/tokenizer.fbs)
 set(WDYM_GENERATED_DIR ${PROJECT_BINARY_DIR}/generated)
 set(WDYM_GENERATED_HEADERS
   ${WDYM_GENERATED_DIR}/normalization_generated.h
+  ${WDYM_GENERATED_DIR}/inline_token_generated.h
   ${WDYM_GENERATED_DIR}/markup_token_generated.h
   ${WDYM_GENERATED_DIR}/bpe_generated.h
   ${WDYM_GENERATED_DIR}/tokenizer_generated.h)

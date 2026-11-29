@@ -199,14 +199,14 @@ class BytePairEncoding : public TokenizerBase<
   );
 
   void encodeNormalizedParts(
-      std::string_view text,
-      std::span<const size_t> markupTokenPositions,
+      std::string text,
+      std::vector<size_t> markupTokenPositions,
       std::span<const uint32_t> markupTokenIds,
       std::vector<uint32_t>& tokenIds,
       std::optional<WordCache&> cache
   ) const;
 
-  std::optional<uint32_t> findFallbackTokenId() const;
+  std::optional<uint32_t> getFallbackTokenId() const;
 
   const BytePairEncodingSettings settings_;
 
