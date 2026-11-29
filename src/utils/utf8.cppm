@@ -1,6 +1,7 @@
 module wdym:utf8;
 
 import std;
+import :normalization;
 
 namespace wdym {
 inline constexpr char32_t MAX_CODE_POINT = 0x10FFFF;
@@ -94,6 +95,32 @@ inline std::size_t getCharacterCount(std::string_view text) {
   return characterCount;
 }
 
+// UTF-8 Bit Distribution
+// https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-3/#G27288
+//
+// Code points          Code point bits              Byte 1     Byte 2     Byte 3     Byte 4
+// U+0000..U+007F       00000000 0xxxxxxx            0xxxxxxx
+// U+0080..U+07FF       00000yyy yyxxxxxx            110yyyyy   10xxxxxx
+// U+0800..U+FFFF       zzzzyyyy yyxxxxxx            1110zzzz   10yyyyyy   10xxxxxx
+// U+10000..U+10FFFF    000uuuuu zzzzyyyy yyxxxxxx   11110uuu   10uuzzzz   10yyyyyy   10xxxxxx
+inline void appendCodePoint(char32_t codePoint, std::string& text) {
+  if (codePoint <= 0x7F) {
+    text.push_back(static_cast<char>(codePoint));
+  } else if (codePoint <= 0x7FF) {
+    text.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+    text.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+  } else if (codePoint <= 0xFFFF) {
+    text.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+    text.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+    text.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+  } else {
+    text.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+    text.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+    text.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+    text.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+  }
+}
+
 inline char32_t getCodePoint(std::string_view character) {
   const auto leadingByte = static_cast<unsigned char>(character[0]);
   if (character.size() == 1)
@@ -158,6 +185,7 @@ inline bool isValidUtf8(std::string_view text) {
 inline bool replaceInvalidUtf8(
     std::string_view text,
     std::string_view replacement,
+    InvalidUtf8ReplacementUnit replacementUnit,
     std::string& normalizedBuffer
 ) {
   normalizedBuffer.clear();
@@ -172,7 +200,9 @@ inline bool replaceInvalidUtf8(
     normalizedBuffer.append(replacement);
 
     nextCopyPosition = invalidSequenceLocation->position +
-                       std::max<std::size_t>(invalidSequenceLocation->validLength, 1);
+                       (replacementUnit == InvalidUtf8ReplacementUnit::InvalidByte
+                            ? 1
+                            : std::max<std::size_t>(invalidSequenceLocation->validLength, 1));
   }
 
   if (nextCopyPosition == 0)
