@@ -150,7 +150,22 @@ bool tryOrderingAndComposingCharacters(
     segmentMarks.clear();
   };
 
+  const bool canCopyAsciiRuns = (step.codePointCombiningClasses.empty() ||
+                                 step.codePointCombiningClasses.front().codePoint >= 0x80) &&
+                                (step.codePointCompositions.empty() ||
+                                 step.codePointCompositions.front().secondCodePoint >= 0x80);
+
   while (!text.empty()) {
+    if (canCopyAsciiRuns && wdym::isAsciiByte(text.front())) {
+      const size_t asciiRunSize = wdym::findNonAsciiPosition(text, 0);
+      composeMarksIntoStarter();
+      appendSegment();
+      normalizedBuffer.append(text.substr(0, asciiRunSize - 1));
+      segmentStarter = static_cast<unsigned char>(text[asciiRunSize - 1]);
+      text.remove_prefix(asciiRunSize);
+      continue;
+    }
+
     const auto sequenceValidity = wdym::checkUtf8SequenceValidity(text);
     if (!sequenceValidity.isValid) {
       composeMarksIntoStarter();
