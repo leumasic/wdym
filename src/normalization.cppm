@@ -13,6 +13,15 @@ struct ReplacementRule {
 struct NormalizationStep {
   std::string name = "";
   std::vector<ReplacementRule> rules = {};
+  std::map<std::string, std::uint8_t> characterToCombiningClass = {};
+  std::map<std::string, std::string> characterPairToComposedCharacter = {};
+
+  static NormalizationStep getNfd();
+  static NormalizationStep getNfc();
+  static NormalizationStep getNfkd();
+  static NormalizationStep getNfkc();
+  static NormalizationStep getLowercase();
+  static NormalizationStep getNonspacingMarkRemoval();
 
   bool operator==(const NormalizationStep&) const = default;
 };
@@ -23,8 +32,15 @@ struct KeepInvalidUtf8 {
 
 using InvalidUtf8Fallback = std::variant<std::string, KeepInvalidUtf8>;
 
+enum class InvalidUtf8ReplacementUnit : std::uint8_t {
+  InvalidSequence,
+  InvalidByte,
+};
+
 struct NormalizationSettings {
   InvalidUtf8Fallback invalidUtf8Fallback = "�";
+  InvalidUtf8ReplacementUnit invalidUtf8ReplacementUnit =
+      InvalidUtf8ReplacementUnit::InvalidSequence;
   std::vector<NormalizationStep> steps = {};
 
   bool operator==(const NormalizationSettings&) const = default;
@@ -32,6 +48,21 @@ struct NormalizationSettings {
 }  // namespace wdym
 
 namespace wdym {
+struct CodePointCombiningClass {
+  char32_t codePoint;
+  std::uint8_t combiningClass;
+
+  bool operator==(const CodePointCombiningClass&) const = default;
+};
+
+struct CodePointComposition {
+  char32_t firstCodePoint;
+  char32_t secondCodePoint;
+  char32_t composedCodePoint;
+
+  bool operator==(const CodePointComposition&) const = default;
+};
+
 struct CompiledNormalizationStep {
   std::string name;
 
@@ -46,6 +77,9 @@ struct CompiledNormalizationStep {
   // value is where that rule's output starts in outputs
   std::vector<std::uint32_t> outputOffsets;
 
+  std::vector<CodePointCombiningClass> codePointCombiningClasses;
+  std::vector<CodePointComposition> codePointCompositions;
+
   bool operator==(const CompiledNormalizationStep&) const = default;
 };
 
@@ -54,7 +88,8 @@ class Normalizer {
   explicit Normalizer(const NormalizationSettings& settings);
   explicit Normalizer(
       std::vector<CompiledNormalizationStep> compiledSteps,
-      InvalidUtf8Fallback fallback
+      InvalidUtf8Fallback fallback,
+      InvalidUtf8ReplacementUnit replacementUnit
   );
 
   std::string_view normalize(std::string_view text, std::string& buffer) const;
@@ -62,6 +97,7 @@ class Normalizer {
   bool operator==(const Normalizer&) const = default;
 
   const InvalidUtf8Fallback invalidUtf8Fallback;
+  const InvalidUtf8ReplacementUnit invalidUtf8ReplacementUnit;
   const std::vector<CompiledNormalizationStep> steps;
 };
 }  // namespace wdym

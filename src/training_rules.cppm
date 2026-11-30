@@ -58,7 +58,7 @@ inline std::optional<const CharacterClass&> getCharacterClass(
   if (!isValidUtf8(character))
     return std::nullopt;
 
-  const char32_t codePoint = getCodePoint(character);
+  const char32_t codePoint = getCodePointOfCharacter(character);
   const auto it = std::ranges::find_if(characterClasses, [&](const CharacterClass& characterClass) {
     return std::ranges::any_of(
         characterClass.codePointRanges, [&](const CodePointRange& codePointRange) {
@@ -75,7 +75,7 @@ inline std::optional<const CharacterClass&> getCharacterClass(
 
 inline bool isSymbolAllowedByCharacterClasses(
     std::string_view symbol,
-    std::string_view wordDelimiter,
+    std::optional<std::string_view> wordDelimiter,
     std::span<const CharacterClass> characterClasses
 ) {
   static const CharacterClass UNLISTED_CHARACTER_CLASS{
@@ -86,8 +86,8 @@ inline bool isSymbolAllowedByCharacterClasses(
   const CharacterClass* previousCharacterClass = nullptr;
 
   while (!symbol.empty()) {
-    if (symbol.starts_with(wordDelimiter)) {
-      symbol.remove_prefix(wordDelimiter.size());
+    if (wordDelimiter.has_value() && symbol.starts_with(*wordDelimiter)) {
+      symbol.remove_prefix(wordDelimiter->size());
       continue;
     }
 

@@ -21,6 +21,10 @@ inline bool isAsciiByte(char byte) {
   return static_cast<unsigned char>(byte) <= 0x7F;
 }
 
+inline bool isUtf8EncodableCodePoint(char32_t codePoint) {
+  return codePoint <= MAX_CODE_POINT && (codePoint < 0xD800 || codePoint > 0xDFFF);
+}
+
 inline Utf8SequenceValidity checkUtf8SequenceValidity(std::string_view text) {
   // Well-formed UTF-8 byte sequences (Unicode Standard, Table 3-7):
   // https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-3/#G27506
@@ -103,7 +107,7 @@ inline std::size_t getCharacterCount(std::string_view text) {
 // U+0080..U+07FF       00000yyy yyxxxxxx            110yyyyy   10xxxxxx
 // U+0800..U+FFFF       zzzzyyyy yyxxxxxx            1110zzzz   10yyyyyy   10xxxxxx
 // U+10000..U+10FFFF    000uuuuu zzzzyyyy yyxxxxxx   11110uuu   10uuzzzz   10yyyyyy   10xxxxxx
-inline void appendCodePoint(char32_t codePoint, std::string& text) {
+inline void appendCodePointToText(char32_t codePoint, std::string& text) {
   if (codePoint <= 0x7F) {
     text.push_back(static_cast<char>(codePoint));
   } else if (codePoint <= 0x7FF) {
@@ -121,7 +125,21 @@ inline void appendCodePoint(char32_t codePoint, std::string& text) {
   }
 }
 
-inline char32_t getCodePoint(std::string_view character) {
+inline std::string getTextOfCodePoint(char32_t codePoint) {
+  std::string text;
+  appendCodePointToText(codePoint, text);
+  return text;
+}
+
+inline std::string getTextOfCodePoints(std::u32string_view codePoints) {
+  std::string text;
+  for (const char32_t codePoint : codePoints)
+    appendCodePointToText(codePoint, text);
+
+  return text;
+}
+
+inline char32_t getCodePointOfCharacter(std::string_view character) {
   const auto leadingByte = static_cast<unsigned char>(character[0]);
   if (character.size() == 1)
     return leadingByte;

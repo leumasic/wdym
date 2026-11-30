@@ -1,14 +1,33 @@
 namespace wdym.schema;
 
+enum InvalidUtf8ReplacementUnit : ubyte {
+  InvalidSequence,
+  InvalidByte
+}
+
+struct CodePointCombiningClass {
+  code_point: uint32;
+  combining_class: ubyte;
+}
+
+struct CodePointComposition {
+  first_code_point: uint32;
+  second_code_point: uint32;
+  composed_code_point: uint32;
+}
+
 table NormalizationStep {
   name: string;
   trie_units: [uint32];
   outputs: string;
   output_offsets: [uint32];
+  code_point_combining_classes: [CodePointCombiningClass];
+  code_point_compositions: [CodePointComposition];
 }
 
 table Normalizer {
   /// Present means replacing invalid utf8. Absent means keeping invalid utf8.
   invalid_utf8_fallback: string;
   steps: [NormalizationStep];
+  invalid_utf8_replacement_unit: InvalidUtf8ReplacementUnit;
 }
