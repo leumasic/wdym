@@ -41,7 +41,7 @@ std::optional<ReplacementRuleMatch> getReplacementRuleMatch(
   return std::nullopt;
 }
 
-bool replaceRuleMatches(
+bool tryReplacingRuleMatches(
     std::string_view text,
     const wdym::CompiledNormalizationStep& step,
     std::string& normalizedBuffer
@@ -103,7 +103,7 @@ std::optional<char32_t> getComposedCodePoint(
   return it->composedCodePoint;
 }
 
-bool orderAndComposeCharacters(
+bool tryOrderingAndComposingCharacters(
     std::string_view text,
     const wdym::CompiledNormalizationStep& step,
     std::string& normalizedBuffer
@@ -576,18 +576,20 @@ std::string_view wdym::Normalizer::normalize(std::string_view text, std::string&
   const auto* invalidUtf8Replacement = std::get_if<std::string>(&invalidUtf8Fallback);
   std::string_view normalizedText =
       invalidUtf8Replacement != nullptr &&
-              replaceInvalidUtf8(text, *invalidUtf8Replacement, invalidUtf8ReplacementUnit, buffer)
+              tryReplacingInvalidUtf8(
+                  text, *invalidUtf8Replacement, invalidUtf8ReplacementUnit, buffer
+              )
           ? std::string_view(buffer)
           : text;
   std::string stepOutputBuffer;
 
   for (const CompiledNormalizationStep& step : steps) {
-    if (replaceRuleMatches(normalizedText, step, stepOutputBuffer)) {
+    if (tryReplacingRuleMatches(normalizedText, step, stepOutputBuffer)) {
       buffer.swap(stepOutputBuffer);
       normalizedText = buffer;
     }
 
-    if (orderAndComposeCharacters(normalizedText, step, stepOutputBuffer)) {
+    if (tryOrderingAndComposingCharacters(normalizedText, step, stepOutputBuffer)) {
       buffer.swap(stepOutputBuffer);
       normalizedText = buffer;
     }

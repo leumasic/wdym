@@ -857,7 +857,7 @@ std::vector<wdym::TextOrMarkupToken> BytePairEncoding::decodeParts(
   if (const auto* replacement = std::get_if<std::string>(&decodeOptions.invalidUtf8Fallback))
     for (std::string& text : textParts) {
       std::string replacedText;
-      if (replaceInvalidUtf8(text, *replacement, replacedText))
+      if (tryReplacingInvalidUtf8(text, *replacement, replacedText))
         text = std::move(replacedText);
     }
 

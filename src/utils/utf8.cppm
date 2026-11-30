@@ -200,7 +200,7 @@ inline bool isValidUtf8(std::string_view text) {
   return !getInvalidUtf8SequenceLocation(text, 0).has_value();
 }
 
-inline bool replaceInvalidUtf8(
+inline bool tryReplacingInvalidUtf8(
     std::string_view text,
     std::string_view replacement,
     InvalidUtf8ReplacementUnit replacementUnit,
