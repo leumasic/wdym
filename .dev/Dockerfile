@@ -38,11 +38,11 @@ ENV PATH="/opt/nvim-linux-x86_64/bin:${PATH}"
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
-# TODO: Move installation of cmake 4.5.0 to pyproject.toml once it gets published on pypi
-RUN curl -fL https://github.com/Kitware/CMake/releases/download/v4.5.0-rc2/cmake-4.5.0-rc2-linux-x86_64.tar.gz \
+ARG CMAKE_VERSION=4.5.1
+RUN curl -fL https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz \
     | tar -C /opt -xz
 
-ENV PATH="/opt/cmake-4.5.0-rc2-linux-x86_64/bin:${PATH}"
+ENV PATH="/opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin:${PATH}"
 
 ENV CLANGD_FLAGS=--experimental-modules-support
 COPY clangd.yaml /root/.config/clangd/config.yaml
