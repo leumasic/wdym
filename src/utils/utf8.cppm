@@ -21,6 +21,10 @@ inline bool isAsciiByte(char byte) {
   return static_cast<unsigned char>(byte) <= 0x7F;
 }
 
+inline bool isUtf8ContinuationByte(char byte) {
+  return (static_cast<unsigned char>(byte) & 0xC0) == 0x80;
+}
+
 inline bool isUtf8EncodableCodePoint(char32_t codePoint) {
   return codePoint <= MAX_CODE_POINT && (codePoint < 0xD800 || codePoint > 0xDFFF);
 }

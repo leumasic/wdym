@@ -8,92 +8,83 @@ import :tokenizer;
 import :utf8;
 
 export namespace wdym {
-enum class WordDelimiterAttachment : uint8_t {
-  NextWord,
-  PreviousWord,
+enum class WordDelimiterPlacement : uint8_t {
+  Joined,
+  Lone,
 };
 
-enum class ExtraWordDelimiters : uint8_t {
-  Drop,
-  KeepWithWord,
-  KeepAsOwnWord,
-};
-
-struct JoinedDelimiterPlacement {
-  WordDelimiterAttachment wordDelimiterAttachment = WordDelimiterAttachment::NextWord;
-  ExtraWordDelimiters extraWordDelimiters = ExtraWordDelimiters::KeepAsOwnWord;
-  bool addWordDelimiterAtTextEdge = true;
-
-  bool operator==(const JoinedDelimiterPlacement&) const = default;
-};
-
-struct LoneDelimiterPlacement {
-  bool dropExtraWordDelimiters = false;
-
-  bool operator==(const LoneDelimiterPlacement&) const = default;
-};
-
-struct WordSplittingSettings {
+struct DelimiterSplitting {
   std::string wordDelimiter = " ";
-  std::variant<JoinedDelimiterPlacement, LoneDelimiterPlacement> wordDelimiterPlacement = {};
+  WordDelimiterPlacement wordDelimiterPlacement = WordDelimiterPlacement::Joined;
 
-  bool operator==(const WordSplittingSettings&) const = default;
+  bool operator==(const DelimiterSplitting&) const = default;
+};
+
+struct PatternSplitting {
+  std::vector<std::string> wordPatterns;
+
+  bool operator==(const PatternSplitting&) const = default;
+};
+
+struct NoSplitting {
+  bool operator==(const NoSplitting&) const = default;
+};
+
+using WordSplitting = std::variant<DelimiterSplitting, PatternSplitting, NoSplitting>;
+
+enum class SymbolUnit : uint8_t {
+  Character,
+  Byte,
 };
 }  // namespace wdym
 
 namespace wdym {
-inline void trimWordDelimitersAtTextEdges(
-    std::string& text,
-    std::vector<size_t>& markupTokenPositions,
-    std::string_view delimiter
-) {
-  const auto isDelimiterAt = [&](size_t position) {
-    const auto nextMarkupTokenPosition = std::ranges::upper_bound(markupTokenPositions, position);
-    const size_t segmentEnd = nextMarkupTokenPosition == markupTokenPositions.end()
-                                  ? text.size()
-                                  : *nextMarkupTokenPosition;
+struct PatternMatch {
+  size_t start;
+  size_t end;
+};
 
-    return std::string_view(text).substr(position, segmentEnd - position).starts_with(delimiter);
-  };
+class WordPattern {
+ public:
+  explicit WordPattern(const std::string& pattern);
 
-  size_t textStart = 0;
-  size_t textEnd = text.size();
+  std::optional<PatternMatch> getNextMatch(std::string_view text, size_t searchStart) const;
 
-  while (isDelimiterAt(textStart))
-    textStart += delimiter.size();
+ private:
+  struct CompiledPattern;
 
-  while (textEnd - textStart >= delimiter.size() && isDelimiterAt(textEnd - delimiter.size()))
-    textEnd -= delimiter.size();
+  std::shared_ptr<const CompiledPattern> compiledPattern_;
+};
 
-  text.erase(textEnd);
-  text.erase(0, textStart);
+inline std::vector<WordPattern> buildWordPatterns(const WordSplitting& wordSplitting) {
+  std::vector<WordPattern> wordPatterns;
+  if (const auto* patternSplitting = std::get_if<PatternSplitting>(&wordSplitting))
+    for (const std::string& wordPattern : patternSplitting->wordPatterns)
+      wordPatterns.emplace_back(wordPattern);
 
-  for (size_t& position : markupTokenPositions)
-    position = std::clamp(position, textStart, textEnd) - textStart;
+  return wordPatterns;
 }
 
-inline void addWordDelimiterAtTextEdge(
+inline std::optional<std::string_view> getWordDelimiter(const WordSplitting& wordSplitting) {
+  if (const auto* delimiterSplitting = std::get_if<DelimiterSplitting>(&wordSplitting))
+    return delimiterSplitting->wordDelimiter;
+
+  return std::nullopt;
+}
+
+inline void addTextPrefix(
     std::string& text,
     std::vector<size_t>& markupTokenPositions,
-    std::string_view delimiter,
-    WordDelimiterAttachment attachment
+    std::string_view textPrefix
 ) {
-  if (text.empty())
+  if (text.empty() || textPrefix.empty())
     return;
 
-  if (attachment == WordDelimiterAttachment::NextWord) {
-    text.insert(0, delimiter);
+  text.insert(0, textPrefix);
 
-    for (size_t& position : markupTokenPositions)
-      if (position > 0)
-        position += delimiter.size();
-  } else {
-    for (size_t& position : markupTokenPositions)
-      if (position == text.size())
-        position += delimiter.size();
-
-    text.append(delimiter);
-  }
+  for (size_t& position : markupTokenPositions)
+    if (position > 0)
+      position += textPrefix.size();
 }
 
 inline size_t findWordDelimiterRunEnd(
@@ -111,7 +102,7 @@ inline size_t findWordDelimiterRunEnd(
 void splitAtWordDelimiters(
     std::string_view segment,
     std::string_view delimiter,
-    const JoinedDelimiterPlacement& placement,
+    WordDelimiterPlacement placement,
     std::invocable<std::string_view> auto&& onWord
 ) {
   const auto onWordIfNotEmpty = [&](size_t start, size_t end) {
@@ -119,61 +110,23 @@ void splitAtWordDelimiters(
       onWord(segment.substr(start, end - start));
   };
 
-  const bool attachesToNextWord =
-      placement.wordDelimiterAttachment == WordDelimiterAttachment::NextWord;
   size_t wordStart = 0;
 
   for (
       size_t delimiterRunStart = segment.find(delimiter);
       delimiterRunStart != std::string_view::npos;
   ) {
+    onWordIfNotEmpty(wordStart, delimiterRunStart);
+
     const size_t delimiterRunEnd = findWordDelimiterRunEnd(segment, delimiterRunStart, delimiter);
-    const size_t firstDelimiterEnd = delimiterRunStart + delimiter.size();
-    const size_t lastDelimiterStart = delimiterRunEnd - delimiter.size();
 
-    const bool isDelimiterRunAttachedToWord =
-        attachesToNextWord ? delimiterRunEnd < segment.size() : wordStart < delimiterRunStart;
-
-    if (!isDelimiterRunAttachedToWord) {
-      onWordIfNotEmpty(wordStart, delimiterRunStart);
-      onWordIfNotEmpty(
-          delimiterRunStart,
-          placement.extraWordDelimiters == ExtraWordDelimiters::Drop ? firstDelimiterEnd
-                                                                     : delimiterRunEnd
-      );
-      wordStart = delimiterRunEnd;
+    if (placement == WordDelimiterPlacement::Joined && delimiterRunEnd < segment.size()) {
+      const size_t lastDelimiterStart = delimiterRunEnd - delimiter.size();
+      onWordIfNotEmpty(delimiterRunStart, lastDelimiterStart);
+      wordStart = lastDelimiterStart;
     } else {
-      if (attachesToNextWord) {
-        onWordIfNotEmpty(wordStart, delimiterRunStart);
-
-        switch (placement.extraWordDelimiters) {
-          case ExtraWordDelimiters::Drop:
-            wordStart = lastDelimiterStart;
-            break;
-          case ExtraWordDelimiters::KeepWithWord:
-            wordStart = delimiterRunStart;
-            break;
-          case ExtraWordDelimiters::KeepAsOwnWord:
-            onWordIfNotEmpty(delimiterRunStart, lastDelimiterStart);
-            wordStart = lastDelimiterStart;
-            break;
-        }
-      } else {
-        switch (placement.extraWordDelimiters) {
-          case ExtraWordDelimiters::Drop:
-            onWordIfNotEmpty(wordStart, firstDelimiterEnd);
-            break;
-          case ExtraWordDelimiters::KeepWithWord:
-            onWordIfNotEmpty(wordStart, delimiterRunEnd);
-            break;
-          case ExtraWordDelimiters::KeepAsOwnWord:
-            onWordIfNotEmpty(wordStart, firstDelimiterEnd);
-            onWordIfNotEmpty(firstDelimiterEnd, delimiterRunEnd);
-            break;
-        }
-
-        wordStart = delimiterRunEnd;
-      }
+      onWordIfNotEmpty(delimiterRunStart, delimiterRunEnd);
+      wordStart = delimiterRunEnd;
     }
 
     delimiterRunStart = segment.find(delimiter, delimiterRunEnd);
@@ -182,104 +135,151 @@ void splitAtWordDelimiters(
   onWordIfNotEmpty(wordStart, segment.size());
 }
 
-void splitAtWordDelimiters(
+inline size_t getBytePairIndex(char leftByte, char rightByte) {
+  return (static_cast<size_t>(static_cast<uint8_t>(leftByte)) << 8) |
+         static_cast<uint8_t>(rightByte);
+}
+
+inline std::bitset<256 * 256> buildSpannedBytePairs(const StringKeySet& symbols) {
+  std::bitset<256 * 256> spannedBytePairs;
+  for (const std::string_view symbol : symbols.values())
+    for (size_t position = 1; position < symbol.size(); ++position)
+      spannedBytePairs.set(getBytePairIndex(symbol[position - 1], symbol[position]));
+
+  return spannedBytePairs;
+}
+
+void splitAtUnspannedBytePairs(
+    std::string_view word,
+    const std::bitset<256 * 256>& spannedBytePairs,
+    std::invocable<std::string_view> auto&& onWordPart
+) {
+  size_t wordPartStart = 0;
+
+  for (size_t position = 1; position < word.size(); ++position)
+    if (!isUtf8ContinuationByte(word[position]) &&
+        !spannedBytePairs.test(getBytePairIndex(word[position - 1], word[position]))) {
+      onWordPart(word.substr(wordPartStart, position - wordPartStart));
+      wordPartStart = position;
+    }
+
+  onWordPart(word.substr(wordPartStart));
+}
+
+void splitAtPatternMatches(
+    std::span<const WordPattern> wordPatterns,
     std::string_view segment,
-    std::string_view delimiter,
-    const LoneDelimiterPlacement& placement,
     std::invocable<std::string_view> auto&& onWord
 ) {
-  size_t wordStart = 0;
+  if (wordPatterns.empty()) {
+    if (!segment.empty())
+      onWord(segment);
 
-  for (
-      size_t delimiterRunStart = segment.find(delimiter);
-      delimiterRunStart != std::string_view::npos;
-  ) {
-    const size_t delimiterRunEnd = findWordDelimiterRunEnd(segment, delimiterRunStart, delimiter);
-
-    if (wordStart < delimiterRunStart)
-      onWord(segment.substr(wordStart, delimiterRunStart - wordStart));
-
-    onWord(segment.substr(
-        delimiterRunStart,
-        placement.dropExtraWordDelimiters ? delimiter.size() : delimiterRunEnd - delimiterRunStart
-    ));
-
-    wordStart = delimiterRunEnd;
-    delimiterRunStart = segment.find(delimiter, delimiterRunEnd);
+    return;
   }
 
-  if (wordStart < segment.size())
-    onWord(segment.substr(wordStart));
+  const auto splitPiece = [&](std::string_view piece) {
+    splitAtPatternMatches(wordPatterns.subspan(1), piece, onWord);
+  };
+
+  size_t pieceStart = 0;
+
+  while (const auto match = wordPatterns.front().getNextMatch(segment, pieceStart)) {
+    if (match->start > pieceStart)
+      splitPiece(segment.substr(pieceStart, match->start - pieceStart));
+
+    splitPiece(segment.substr(match->start, match->end - match->start));
+    pieceStart = match->end;
+  }
+
+  if (pieceStart < segment.size())
+    splitPiece(segment.substr(pieceStart));
+}
+
+void splitSegments(
+    std::string_view text,
+    std::span<const size_t> markupTokenPositions,
+    std::span<const uint32_t> inlineTokenTrieUnits,
+    std::invocable<std::string_view> auto&& onSegment,
+    std::invocable<std::string_view> auto&& onInlineToken,
+    std::invocable<size_t> auto&& onMarkupToken
+) {
+  size_t segmentStart = 0;
+
+  for (
+      size_t markupTokenIndex = 0; markupTokenIndex <= markupTokenPositions.size();
+      ++markupTokenIndex
+  ) {
+    const size_t segmentEnd = markupTokenIndex < markupTokenPositions.size()
+                                  ? markupTokenPositions[markupTokenIndex]
+                                  : text.size();
+
+    splitAtLongestPrefixMatches(
+        inlineTokenTrieUnits,
+        text.substr(segmentStart, segmentEnd - segmentStart),
+        onSegment,
+        onInlineToken
+    );
+
+    if (markupTokenIndex < markupTokenPositions.size())
+      onMarkupToken(markupTokenIndex);
+
+    segmentStart = segmentEnd;
+  }
 }
 
 void splitWords(
     std::string text,
     std::vector<size_t> markupTokenPositions,
     std::span<const uint32_t> inlineTokenTrieUnits,
-    const WordSplittingSettings& settings,
+    std::string_view textPrefix,
+    const WordSplitting& wordSplitting,
+    std::span<const WordPattern> wordPatterns,
     std::invocable<std::string_view> auto&& onWord,
     std::invocable<std::string_view> auto&& onInlineToken,
     std::invocable<size_t> auto&& onMarkupToken
 ) {
-  if (const auto* joinedPlacement =
-          std::get_if<JoinedDelimiterPlacement>(&settings.wordDelimiterPlacement)) {
-    if (joinedPlacement->extraWordDelimiters == ExtraWordDelimiters::Drop)
-      trimWordDelimitersAtTextEdges(text, markupTokenPositions, settings.wordDelimiter);
+  addTextPrefix(text, markupTokenPositions, textPrefix);
 
-    if (joinedPlacement->addWordDelimiterAtTextEdge)
-      addWordDelimiterAtTextEdge(
-          text,
-          markupTokenPositions,
-          settings.wordDelimiter,
-          joinedPlacement->wordDelimiterAttachment
-      );
-  } else if (
-      std::get<LoneDelimiterPlacement>(settings.wordDelimiterPlacement).dropExtraWordDelimiters
-  ) {
-    trimWordDelimitersAtTextEdges(text, markupTokenPositions, settings.wordDelimiter);
-  }
-
-  std::visit(
-      [&](const auto& placement) {
-        const auto splitSegment = [&](std::string_view segment) {
-          splitAtWordDelimiters(segment, settings.wordDelimiter, placement, onWord);
-        };
-
-        size_t segmentStart = 0;
-
-        for (
-            size_t markupTokenIndex = 0; markupTokenIndex <= markupTokenPositions.size();
-            ++markupTokenIndex
-        ) {
-          const size_t segmentEnd = markupTokenIndex < markupTokenPositions.size()
-                                        ? markupTokenPositions[markupTokenIndex]
-                                        : text.size();
-
-          splitAtLongestPrefixMatches(
-              inlineTokenTrieUnits,
-              std::string_view(text).substr(segmentStart, segmentEnd - segmentStart),
-              splitSegment,
-              onInlineToken
+  splitSegments(
+      text,
+      markupTokenPositions,
+      inlineTokenTrieUnits,
+      [&](std::string_view segment) {
+        if (const auto* delimiterSplitting = std::get_if<DelimiterSplitting>(&wordSplitting))
+          splitAtWordDelimiters(
+              segment,
+              delimiterSplitting->wordDelimiter,
+              delimiterSplitting->wordDelimiterPlacement,
+              onWord
           );
-
-          if (markupTokenIndex < markupTokenPositions.size())
-            onMarkupToken(markupTokenIndex);
-
-          segmentStart = segmentEnd;
-        }
+        else if (std::holds_alternative<PatternSplitting>(wordSplitting))
+          splitAtPatternMatches(wordPatterns, segment, onWord);
+        else if (!segment.empty())
+          onWord(segment);
       },
-      settings.wordDelimiterPlacement
+      onInlineToken,
+      onMarkupToken
   );
 }
 
 void splitWordSymbols(
     std::string_view word,
-    std::string_view delimiter,
+    SymbolUnit symbolUnit,
+    std::optional<std::string_view> wordDelimiter,
     std::invocable<std::string_view> auto&& onSymbol
 ) {
+  if (symbolUnit == SymbolUnit::Byte) {
+    for (size_t position = 0; position < word.size(); ++position)
+      onSymbol(word.substr(position, 1));
+
+    return;
+  }
+
   while (!word.empty()) {
-    const auto symbol =
-        word.starts_with(delimiter) ? word.substr(0, delimiter.size()) : getNextCharacter(word);
+    const auto symbol = wordDelimiter.has_value() && word.starts_with(*wordDelimiter)
+                            ? word.substr(0, wordDelimiter->size())
+                            : getNextCharacter(word);
     word.remove_prefix(symbol.size());
 
     onSymbol(symbol);
@@ -291,7 +291,9 @@ inline StringKeyMap<uint64_t> getWordToCount(
     TextStream texts,
     const Normalizer& normalizer,
     std::span<const uint32_t> inlineTokenTrieUnits,
-    const WordSplittingSettings& wordSplitting
+    std::string_view textPrefix,
+    const WordSplitting& wordSplitting,
+    std::span<const WordPattern> wordPatterns
 ) {
   StringKeyMap<uint64_t> wordToCount;
   std::string normalizationBuffer;
@@ -303,7 +305,9 @@ inline StringKeyMap<uint64_t> getWordToCount(
         std::string(normalizedText),
         {},
         inlineTokenTrieUnits,
+        textPrefix,
         wordSplitting,
+        wordPatterns,
         [&](std::string_view word) {
           if (auto it = wordToCount.find(word); it != wordToCount.end())
             ++it->second;

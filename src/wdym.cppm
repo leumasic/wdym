@@ -6,4 +6,3 @@ export import :word_splitting;
 export import :training_rules;
 export import :tokenizer;
 export import :bpe;
-export import :byte_level_bpe;
