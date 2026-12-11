@@ -1,5 +1,6 @@
 include "inline_token.fbs";
 include "markup_token.fbs";
+include "normalization.fbs";
 
 namespace wdym.schema;
 
@@ -13,40 +14,45 @@ union UnknownCharacterFallback {
   DropCharacter
 }
 
-enum WordDelimiterAttachment : ubyte {
-  NextWord,
-  PreviousWord
+enum WordDelimiterPlacement : ubyte {
+  Joined,
+  Lone
 }
 
-enum ExtraWordDelimiters : ubyte {
-  Drop,
-  KeepWithWord,
-  KeepAsOwnWord
-}
-
-table JoinedDelimiterPlacement {
-  word_delimiter_attachment: WordDelimiterAttachment;
-  extra_word_delimiters: ExtraWordDelimiters = KeepAsOwnWord;
-  add_word_delimiter_at_text_edge: bool = true;
-}
-
-table LoneDelimiterPlacement {
-  drop_extra_word_delimiters: bool;
-}
-
-union WordDelimiterPlacement {
-  JoinedDelimiterPlacement,
-  LoneDelimiterPlacement
-}
-
-table WordSplittingSettings {
+table DelimiterSplitting {
   word_delimiter: string;
   word_delimiter_placement: WordDelimiterPlacement;
 }
 
+table PatternSplitting {
+  word_patterns: [string];
+}
+
+table NoSplitting {}
+
+union WordSplitting {
+  DelimiterSplitting,
+  PatternSplitting,
+  NoSplitting
+}
+
+enum SymbolUnit : ubyte {
+  Character,
+  Byte
+}
+
+table MarkupTokenDecodedText {
+  markup_token: string;
+  decoded_text: string;
+}
+
 table BytePairEncodingSettings {
-  word_splitting: WordSplittingSettings;
+  word_splitting: WordSplitting;
+  text_prefix: string;
+  symbol_unit: SymbolUnit;
   unknown_character_fallback: UnknownCharacterFallback;
+  markup_token_decoded_texts: [MarkupTokenDecodedText];
+  invalid_utf8_replacement_unit: InvalidUtf8ReplacementUnit;
 }
 
 struct Merge {
@@ -72,4 +78,8 @@ table BytePairEncoding {
   // token ids tied to the tokenizer only come after building it
   inline_tokens: [InlineToken];
   markup_tokens: [MarkupToken];
+
+  fallback_byte_to_token_id: [uint32];
+  unbuildable_symbol_ids: [uint32];
+  are_unbuildable_symbols_taken_whole: bool;
 }

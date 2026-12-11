@@ -17,12 +17,20 @@ enum class TokenKind : uint8_t {
   Symbol,
   InlineToken,
   MarkupToken,
+  FallbackByteToken,
 };
 
 struct TokenSource {
   TokenKind kind = TokenKind::Symbol;
   uint32_t index = 0;
 };
+
+struct SymbolPair {
+  std::string leftSymbol;
+  std::string rightSymbol;
+};
+
+struct ImportedBytePairEncoding;
 }  // namespace wdym
 
 export namespace wdym {
@@ -38,9 +46,15 @@ struct BytePairEncodingSettings {
   std::vector<std::string> markupTokens = {};
   std::vector<std::string> inlineTokens = {};
 
-  WordSplittingSettings wordSplitting = {};
+  WordSplitting wordSplitting = {};
+  std::string textPrefix = " ";
+  SymbolUnit symbolUnit = SymbolUnit::Character;
 
   std::variant<ByteFallback, MarkupToken, DropCharacter> unknownCharacterFallback = {};
+
+  std::map<std::string, std::string> markupTokenToDecodedText = {};
+  InvalidUtf8ReplacementUnit invalidUtf8ReplacementUnit =
+      InvalidUtf8ReplacementUnit::InvalidSequence;
 
   bool operator==(const BytePairEncodingSettings&) const = default;
 };
@@ -61,6 +75,12 @@ struct BytePairEncodingDecodeOptions {
   InvalidUtf8Fallback invalidUtf8Fallback = "�";
 
   bool operator==(const BytePairEncodingDecodeOptions&) const = default;
+};
+
+struct SentencePieceImportOptions {
+  std::map<std::string, uint32_t> additionalMarkupTokenToTokenId = {};
+
+  bool operator==(const SentencePieceImportOptions&) const = default;
 };
 
 class BytePairEncoding : public TokenizerBase<
@@ -121,6 +141,18 @@ class BytePairEncoding : public TokenizerBase<
   std::vector<std::byte> toBytes() const;
   static BytePairEncoding fromBytes(std::span<const std::byte> bytes);
 
+  static BytePairEncoding fromSentencePiece(
+      std::span<const std::byte> bytes,
+      const SentencePieceImportOptions& importOptions = {}
+  );
+  static BytePairEncoding loadSentencePiece(
+      const std::filesystem::path& path,
+      const SentencePieceImportOptions& importOptions = {}
+  );
+
+  static BytePairEncoding fromHuggingFace(std::span<const std::byte> bytes);
+  static BytePairEncoding loadHuggingFace(const std::filesystem::path& path);
+
   std::vector<uint32_t> encode(
       std::string_view text,
       const BytePairEncodingEncodeOptions& encodeOptions = {}
@@ -168,15 +200,11 @@ class BytePairEncoding : public TokenizerBase<
   std::optional<uint32_t> markupTokenToId(std::string_view token) const;
   std::optional<std::string_view> idToToken(uint32_t tokenId) const;
 
-  bool operator==(const BytePairEncoding& other) const {
-    return settings_ == other.settings_ &&
-           normalizer_ == other.normalizer_ &&
-           symbols_.values() == other.symbols_.values() &&
-           pairKeyToMergedSymbolId_.values() == other.pairKeyToMergedSymbolId_.values() &&
-           inlineTokenToTokenId_.values() == other.inlineTokenToTokenId_.values() &&
-           markupTokenToTokenId_.values() == other.markupTokenToTokenId_.values() &&
-           symbolIdToTokenId_ == other.symbolIdToTokenId_;
-  }
+  BytePairEncoding(const BytePairEncoding& other);
+  BytePairEncoding(BytePairEncoding&& other);
+  ~BytePairEncoding();
+
+  bool operator==(const BytePairEncoding& other) const;
 
   std::vector<std::pair<std::string, std::string>> merges() const;
 
@@ -188,8 +216,13 @@ class BytePairEncoding : public TokenizerBase<
       ankerl::unordered_dense::map<uint64_t, uint32_t> pairKeyToMergedSymbolId,
       StringKeyMap<uint32_t> inlineTokenToTokenId,
       StringKeyMap<uint32_t> markupTokenToTokenId,
-      std::vector<uint32_t> symbolIdToTokenId
+      std::vector<uint32_t> symbolIdToTokenId,
+      std::vector<uint32_t> fallbackByteToTokenId,
+      ankerl::unordered_dense::set<uint32_t> unbuildableSymbolIds,
+      bool areUnbuildableSymbolsTakenWhole
   );
+
+  static BytePairEncoding fromImportedBytePairEncoding(ImportedBytePairEncoding bytePairEncoding);
 
   static BytePairEncoding trainFromTexts(
       TextStream texts,
@@ -222,11 +255,31 @@ class BytePairEncoding : public TokenizerBase<
   const StringKeyMap<uint32_t> inlineTokenToTokenId_;
   const StringKeyMap<uint32_t> markupTokenToTokenId_;
   const std::vector<uint32_t> symbolIdToTokenId_;
+  // Fallback bytes are kept distinctly because they're not meant to be merged
+  const std::vector<uint32_t> fallbackByteToTokenId_;
+  const ankerl::unordered_dense::set<uint32_t> unbuildableSymbolIds_;
+  const bool areUnbuildableSymbolsTakenWhole_;
 
   const std::vector<uint32_t> inlineTokenTrieUnits_;
   const std::vector<uint32_t> markupTokenTrieUnits_;
+  const std::vector<WordPattern> wordPatterns_;
+  const std::bitset<256 * 256> spannedBytePairs_;
 
   // For decoding
   const std::vector<TokenSource> tokenIdToTokenSource_;
+};
+}  // namespace wdym
+
+namespace wdym {
+struct ImportedBytePairEncoding {
+  NormalizationSettings normalization = {};
+  BytePairEncodingSettings settings = {};
+  StringKeySet symbols = {};
+  std::vector<SymbolPair> rankedSymbolPairs = {};
+  std::vector<uint32_t> symbolIdToTokenId = {};
+  std::vector<uint32_t> fallbackByteToTokenId = {};
+  StringKeyMap<uint32_t> inlineTokenToTokenId = {};
+  StringKeyMap<uint32_t> markupTokenToTokenId = {};
+  bool areUnbuildableSymbolsTakenWhole = false;
 };
 }  // namespace wdym

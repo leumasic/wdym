@@ -20,6 +20,7 @@ using wdym::buildTrieUnits;
 using wdym::BytePairEncoding;
 using wdym::getCharacterCount;
 using wdym::getNextCharacter;
+using wdym::getWordDelimiter;
 using wdym::getWordToCount;
 using wdym::isSymbolAllowedByCharacterClasses;
 using wdym::pushBackIfEmptyOrNotEqualToLast;
@@ -33,6 +34,12 @@ using wdym::validateTokens;
 namespace unordered_dense = ankerl::unordered_dense;
 
 namespace {
+
+constexpr std::array<char, 256> BYTES = [] {
+  std::array<char, 256> bytes{};
+  std::ranges::iota(bytes, char{0});
+  return bytes;
+}();
 
 struct Word {
   std::vector<uint32_t> symbols;
@@ -85,13 +92,21 @@ wdym::BytePairEncodingSettings getValidatedSettings(
         )
     );
 
-  if (!wdym::isValidUtf8(settings.wordSplitting.wordDelimiter))
-    throw std::invalid_argument(
-        std::format("wordDelimiter {:?} is not valid UTF-8", settings.wordSplitting.wordDelimiter)
-    );
+  if (const auto* delimiterSplitting =
+          std::get_if<wdym::DelimiterSplitting>(&settings.wordSplitting)) {
+    if (!wdym::isValidUtf8(delimiterSplitting->wordDelimiter))
+      throw std::invalid_argument(
+          std::format("wordDelimiter {:?} is not valid UTF-8", delimiterSplitting->wordDelimiter)
+      );
 
-  if (settings.wordSplitting.wordDelimiter.empty())
-    throw std::invalid_argument("wordDelimiter is empty");
+    if (delimiterSplitting->wordDelimiter.empty())
+      throw std::invalid_argument("wordDelimiter is empty");
+  }
+
+  if (!wdym::isValidUtf8(settings.textPrefix))
+    throw std::invalid_argument(
+        std::format("textPrefix {:?} is not valid UTF-8", settings.textPrefix)
+    );
 
   validateTokens("markupTokens", settings.markupTokens);
   validateTokens("inlineTokens", settings.inlineTokens);
@@ -121,16 +136,48 @@ wdym::BytePairEncodingSettings getValidatedSettings(
   const auto inlineTokenDuplicates = std::ranges::unique(settings.inlineTokens);
   settings.inlineTokens.erase(inlineTokenDuplicates.begin(), inlineTokenDuplicates.end());
 
+  for (const auto& [markupToken, decodedText] : settings.markupTokenToDecodedText) {
+    if (!std::ranges::contains(settings.markupTokens, markupToken))
+      throw std::invalid_argument(
+          std::format(
+              "markupTokenToDecodedText has {:?}, which markupTokens doesn't list", markupToken
+          )
+      );
+
+    if (!wdym::isValidUtf8(decodedText))
+      throw std::invalid_argument(
+          std::format(
+              "markupTokenToDecodedText maps {:?} to {:?}, which is not valid UTF-8",
+              markupToken,
+              decodedText
+          )
+      );
+  }
+
   return settings;
 }
 
-void validateTrainOptions(const wdym::BytePairEncodingTrainOptions& trainOptions) {
+void validateTrainOptions(
+    const wdym::BytePairEncodingTrainOptions& trainOptions,
+    wdym::SymbolUnit symbolUnit
+) {
   if (trainOptions.maxTokenLength < 0)
     throw std::invalid_argument(
         std::format("maxTokenLength {} is negative", trainOptions.maxTokenLength)
     );
 
+  if (symbolUnit == wdym::SymbolUnit::Byte && !trainOptions.characterClasses.empty())
+    throw std::invalid_argument(
+        "characterClasses don't work with SymbolUnit::Byte, because a class can't be checked "
+        "until a character's bytes are merged"
+    );
+
   validateCharacterClasses(trainOptions.characterClasses);
+}
+
+bool hasFallbackByteTokens(const wdym::BytePairEncodingSettings& settings) {
+  return settings.symbolUnit == wdym::SymbolUnit::Character &&
+         std::holds_alternative<wdym::ByteFallback>(settings.unknownCharacterFallback);
 }
 
 class RankedMergeEncoder {
@@ -140,27 +187,46 @@ class RankedMergeEncoder {
       const StringKeySet& symbols,
       const unordered_dense::map<uint64_t, uint32_t>& pairKeyToMergedSymbolId,
       const std::vector<uint32_t>& symbolIdToTokenId,
+      const std::vector<uint32_t>& fallbackByteToTokenId,
       std::optional<uint32_t> fallbackTokenId
   )
       : settings_(settings),
         symbols_(symbols),
         pairKeyToMergedSymbolId_(pairKeyToMergedSymbolId),
         symbolIdToTokenId_(symbolIdToTokenId),
+        fallbackByteToTokenId_(fallbackByteToTokenId),
         fallbackTokenId_(fallbackTokenId) {}
 
   void encode(std::string_view word, std::vector<uint32_t>& tokenIds) {
-    encodedSymbolIds_.clear();
+    splitWordSymbols(
+        word,
+        settings_.symbolUnit,
+        getWordDelimiter(settings_.wordSplitting),
+        [&](std::string_view symbol) {
+          if (const auto symbolId = getSymbolId(symbols_, symbol))
+            encodedSymbolIds_.push_back(*symbolId);
+          else if (hasFallbackByteTokens(settings_)) {
+            appendMergedTokenIds(tokenIds);
+            for (const char byte : symbol)
+              tokenIds.push_back(fallbackByteToTokenId_[static_cast<uint8_t>(byte)]);
+          } else
+            encodedSymbolIds_.push_back(UNKNOWN_CHARACTER_SYMBOL_ID);
+        }
+    );
 
-    splitWordSymbols(word, settings_.wordSplitting.wordDelimiter, [this](std::string_view symbol) {
-      if (const auto symbolId = getSymbolId(symbols_, symbol))
-        encodedSymbolIds_.push_back(*symbolId);
-      else if (std::holds_alternative<wdym::ByteFallback>(settings_.unknownCharacterFallback))
-        for (const char byte : symbol)
-          encodedSymbolIds_.push_back(*getSymbolId(symbols_, std::string_view(&byte, 1)));
-      else
-        encodedSymbolIds_.push_back(UNKNOWN_CHARACTER_SYMBOL_ID);
-    });
+    appendMergedTokenIds(tokenIds);
+  }
 
+ private:
+  static constexpr uint32_t UNKNOWN_CHARACTER_SYMBOL_ID = std::numeric_limits<uint32_t>::max();
+  static constexpr uint32_t NO_MERGE_RANK = std::numeric_limits<uint32_t>::max();
+
+  struct PairMerge {
+    uint32_t rank;
+    uint32_t mergedSymbolId;
+  };
+
+  void appendMergedTokenIds(std::vector<uint32_t>& tokenIds) {
     // TODO: weird no-arg method...
     mergeSymbolIds();
 
@@ -175,16 +241,9 @@ class RankedMergeEncoder {
 
       tokenIds.push_back(*fallbackTokenId_);
     }
+
+    encodedSymbolIds_.clear();
   }
-
- private:
-  static constexpr uint32_t UNKNOWN_CHARACTER_SYMBOL_ID = std::numeric_limits<uint32_t>::max();
-  static constexpr uint32_t NO_MERGE_RANK = std::numeric_limits<uint32_t>::max();
-
-  struct PairMerge {
-    uint32_t rank;
-    uint32_t mergedSymbolId;
-  };
 
   PairMerge getPairMerge(uint32_t leftSymbolId, uint32_t rightSymbolId) const {
     const auto it = pairKeyToMergedSymbolId_.find(getPairKey(leftSymbolId, rightSymbolId));
@@ -235,12 +294,15 @@ class RankedMergeEncoder {
   const StringKeySet& symbols_;
   const unordered_dense::map<uint64_t, uint32_t>& pairKeyToMergedSymbolId_;
   const std::vector<uint32_t>& symbolIdToTokenId_;
+  const std::vector<uint32_t>& fallbackByteToTokenId_;
   const std::optional<uint32_t> fallbackTokenId_;
 
   std::vector<uint32_t> encodedSymbolIds_;
   std::vector<PairMerge> adjacentPairMerges_;
 };
 
+// TODO: handle token id reservation centrally so that these "build" functions
+// don't have to be aware of token id orderings
 StringKeyMap<uint32_t> buildInlineTokenToTokenId(
     const wdym::BytePairEncodingSettings& settings,
     const StringKeySet& symbols
@@ -281,33 +343,94 @@ std::vector<uint32_t> buildSymbolIdToTokenId(const StringKeySet& symbols) {
   return symbolIdToTokenId;
 }
 
+std::vector<uint32_t> buildFallbackByteToTokenId(
+    const wdym::BytePairEncodingSettings& settings,
+    const StringKeySet& symbols
+) {
+  if (!hasFallbackByteTokens(settings))
+    return {};
+
+  const auto firstTokenId = static_cast<uint32_t>(
+      symbols.size() + settings.inlineTokens.size() + settings.markupTokens.size()
+  );
+  return std::views::iota(firstTokenId, firstTokenId + 256) | std::ranges::to<std::vector>();
+}
+
+void validateTokenIds(
+    std::span<const uint32_t> symbolIdToTokenId,
+    const StringKeyMap<uint32_t>& inlineTokenToTokenId,
+    const StringKeyMap<uint32_t>& markupTokenToTokenId,
+    std::span<const uint32_t> fallbackByteToTokenId,
+    bool hasByteFallback
+) {
+  if (hasByteFallback && fallbackByteToTokenId.size() != 256)
+    throw std::invalid_argument("the tokenizer doesn't have a token ID for every byte");
+
+  if (!hasByteFallback && !fallbackByteToTokenId.empty())
+    throw std::invalid_argument("the tokenizer has byte token IDs without byte fallback");
+
+  const size_t tokenCount = symbolIdToTokenId.size() +
+                            inlineTokenToTokenId.size() +
+                            markupTokenToTokenId.size() +
+                            fallbackByteToTokenId.size();
+  std::vector<bool> areTokenIdsUsed(tokenCount, false);
+  // TODO: refactor to allow token ids outside of [0, token count] range
+  const auto checkIsTokenIdUsed = [&](uint32_t tokenId) {
+    if (tokenId >= tokenCount || areTokenIdsUsed[tokenId])
+      throw std::invalid_argument("the tokenizer's token IDs aren't dense and unique");
+
+    areTokenIdsUsed[tokenId] = true;
+  };
+
+  for (const uint32_t tokenId : symbolIdToTokenId)
+    checkIsTokenIdUsed(tokenId);
+
+  for (const auto& [_, tokenId] : inlineTokenToTokenId)
+    checkIsTokenIdUsed(tokenId);
+
+  for (const auto& [_, tokenId] : markupTokenToTokenId)
+    checkIsTokenIdUsed(tokenId);
+
+  for (const uint32_t tokenId : fallbackByteToTokenId)
+    checkIsTokenIdUsed(tokenId);
+}
+
 std::vector<wdym::TokenSource> buildTokenIdToTokenSource(
     const StringKeySet& symbols,
     const std::vector<uint32_t>& symbolIdToTokenId,
     const StringKeyMap<uint32_t>& inlineTokenToTokenId,
-    const StringKeyMap<uint32_t>& markupTokenToTokenId
+    const StringKeyMap<uint32_t>& markupTokenToTokenId,
+    const std::vector<uint32_t>& fallbackByteToTokenId
 ) {
-  std::vector<wdym::TokenSource> tokenIdToTokenSource(
-      symbols.size() + inlineTokenToTokenId.size() + markupTokenToTokenId.size()
-  );
+  std::vector<wdym::TokenSource> tokenIdToTokenSource;
+  const auto setTokenSource = [&](uint32_t tokenId, wdym::TokenSource tokenSource) {
+    if (tokenId >= tokenIdToTokenSource.size())
+      tokenIdToTokenSource.resize(tokenId + 1);
+
+    tokenIdToTokenSource[tokenId] = tokenSource;
+  };
+
+  for (uint32_t byte = 0; byte < fallbackByteToTokenId.size(); ++byte)
+    setTokenSource(
+        fallbackByteToTokenId[byte], {.kind = wdym::TokenKind::FallbackByteToken, .index = byte}
+    );
 
   for (uint32_t symbolId = 0; symbolId < symbols.size(); ++symbolId)
-    tokenIdToTokenSource[symbolIdToTokenId[symbolId]] = {
-        .kind = wdym::TokenKind::Symbol,
-        .index = symbolId,
-    };
+    setTokenSource(
+        symbolIdToTokenId[symbolId], {.kind = wdym::TokenKind::Symbol, .index = symbolId}
+    );
 
   for (uint32_t inlineIndex = 0; inlineIndex < inlineTokenToTokenId.size(); ++inlineIndex)
-    tokenIdToTokenSource[inlineTokenToTokenId.values()[inlineIndex].second] = {
-        .kind = wdym::TokenKind::InlineToken,
-        .index = inlineIndex,
-    };
+    setTokenSource(
+        inlineTokenToTokenId.values()[inlineIndex].second,
+        {.kind = wdym::TokenKind::InlineToken, .index = inlineIndex}
+    );
 
   for (uint32_t markupIndex = 0; markupIndex < markupTokenToTokenId.size(); ++markupIndex)
-    tokenIdToTokenSource[markupTokenToTokenId.values()[markupIndex].second] = {
-        .kind = wdym::TokenKind::MarkupToken,
-        .index = markupIndex,
-    };
+    setTokenSource(
+        markupTokenToTokenId.values()[markupIndex].second,
+        {.kind = wdym::TokenKind::MarkupToken, .index = markupIndex}
+    );
 
   return tokenIdToTokenSource;
 }
@@ -328,12 +451,14 @@ class BytePairEncodingTrainer {
         alphabet.emplace(symbol);
     };
 
-    if (std::holds_alternative<wdym::ByteFallback>(settings_.unknownCharacterFallback))
+    if (settings_.symbolUnit == wdym::SymbolUnit::Byte)
       for (int byte = 0; byte < 256; ++byte)
         addToAlphabet(std::string(1, static_cast<char>(byte)));
 
     for (const auto& [word, _] : wordToCount)
-      splitWordSymbols(word, settings_.wordSplitting.wordDelimiter, addToAlphabet);
+      splitWordSymbols(
+          word, settings_.symbolUnit, getWordDelimiter(settings_.wordSplitting), addToAlphabet
+      );
 
     auto sortedAlphabet = std::move(alphabet).extract();
     std::ranges::sort(sortedAlphabet);
@@ -352,9 +477,12 @@ class BytePairEncodingTrainer {
       // This is the least upper bound on the total number of unicode characters, which occurs when
       // all characters are single-byte unicode characters
       word.symbols.reserve(text.size());
-      splitWordSymbols(text, settings_.wordSplitting.wordDelimiter, [&](std::string_view symbol) {
-        word.symbols.push_back(setAndGetSymbolId(symbol));
-      });
+      splitWordSymbols(
+          text,
+          settings_.symbolUnit,
+          getWordDelimiter(settings_.wordSplitting),
+          [&](std::string_view symbol) { word.symbols.push_back(setAndGetSymbolId(symbol)); }
+      );
 
       for (size_t symbolIndex = 0; symbolIndex + 1 < word.symbols.size(); ++symbolIndex) {
         const auto key = getPairKey(word.symbols[symbolIndex], word.symbols[symbolIndex + 1]);
@@ -485,7 +613,10 @@ BytePairEncoding::BytePairEncoding(
     unordered_dense::map<uint64_t, uint32_t> pairKeyToMergedSymbolId,
     StringKeyMap<uint32_t> inlineTokenToTokenId,
     StringKeyMap<uint32_t> markupTokenToTokenId,
-    std::vector<uint32_t> symbolIdToTokenId
+    std::vector<uint32_t> symbolIdToTokenId,
+    std::vector<uint32_t> fallbackByteToTokenId,
+    unordered_dense::set<uint32_t> unbuildableSymbolIds,
+    bool areUnbuildableSymbolsTakenWhole
 )
     : TokenizerBase(std::move(normalizer)),
       settings_(std::move(settings)),
@@ -494,14 +625,109 @@ BytePairEncoding::BytePairEncoding(
       inlineTokenToTokenId_(std::move(inlineTokenToTokenId)),
       markupTokenToTokenId_(std::move(markupTokenToTokenId)),
       symbolIdToTokenId_(std::move(symbolIdToTokenId)),
+      fallbackByteToTokenId_(std::move(fallbackByteToTokenId)),
+      unbuildableSymbolIds_(std::move(unbuildableSymbolIds)),
+      areUnbuildableSymbolsTakenWhole_(areUnbuildableSymbolsTakenWhole),
       inlineTokenTrieUnits_(buildTrieUnits(settings_.inlineTokens)),
       markupTokenTrieUnits_(buildTrieUnits(settings_.markupTokens)),
+      wordPatterns_(buildWordPatterns(settings_.wordSplitting)),
+      spannedBytePairs_(buildSpannedBytePairs(symbols_)),
       tokenIdToTokenSource_(buildTokenIdToTokenSource(
           symbols_,
           symbolIdToTokenId_,
           inlineTokenToTokenId_,
-          markupTokenToTokenId_
+          markupTokenToTokenId_,
+          fallbackByteToTokenId_
       )) {}
+
+BytePairEncoding BytePairEncoding::fromImportedBytePairEncoding(
+    ImportedBytePairEncoding bytePairEncoding
+) {
+  validateTokenIds(
+      bytePairEncoding.symbolIdToTokenId,
+      bytePairEncoding.inlineTokenToTokenId,
+      bytePairEncoding.markupTokenToTokenId,
+      bytePairEncoding.fallbackByteToTokenId,
+      hasFallbackByteTokens(bytePairEncoding.settings)
+  );
+
+  unordered_dense::map<uint64_t, uint32_t> pairKeyToMergedSymbolId;
+
+  for (const auto& [leftSymbol, rightSymbol] : bytePairEncoding.rankedSymbolPairs) {
+    const auto leftSymbolId = getSymbolId(bytePairEncoding.symbols, leftSymbol);
+    const auto rightSymbolId = getSymbolId(bytePairEncoding.symbols, rightSymbol);
+    const auto mergedSymbolId = getSymbolId(bytePairEncoding.symbols, leftSymbol + rightSymbol);
+    if (!leftSymbolId || !rightSymbolId || !mergedSymbolId)
+      throw std::invalid_argument(
+          std::format("the merge of {:?} and {:?} is not made of symbols", leftSymbol, rightSymbol)
+      );
+
+    if (!pairKeyToMergedSymbolId.emplace(getPairKey(*leftSymbolId, *rightSymbolId), *mergedSymbolId)
+             .second)
+      throw std::invalid_argument(
+          std::format("the merge of {:?} and {:?} is listed twice", leftSymbol, rightSymbol)
+      );
+  }
+
+  for (const auto& [inlineToken, _] : bytePairEncoding.inlineTokenToTokenId)
+    bytePairEncoding.settings.inlineTokens.push_back(inlineToken);
+
+  for (const auto& [markupToken, _] : bytePairEncoding.markupTokenToTokenId)
+    bytePairEncoding.settings.markupTokens.push_back(markupToken);
+
+  Normalizer normalizer(bytePairEncoding.normalization);
+  BytePairEncodingSettings settings =
+      getValidatedSettings(std::move(bytePairEncoding.settings), normalizer);
+
+  RankedMergeEncoder rankedMergeEncoder(
+      settings,
+      bytePairEncoding.symbols,
+      pairKeyToMergedSymbolId,
+      bytePairEncoding.symbolIdToTokenId,
+      bytePairEncoding.fallbackByteToTokenId,
+      std::nullopt
+  );
+
+  unordered_dense::set<uint32_t> unbuildableSymbolIds;
+
+  for (uint32_t symbolId = 0; symbolId < bytePairEncoding.symbols.size(); ++symbolId) {
+    std::vector<uint32_t> tokenIds;
+    rankedMergeEncoder.encode(bytePairEncoding.symbols.values()[symbolId], tokenIds);
+
+    if (tokenIds.size() != 1 || tokenIds.front() != bytePairEncoding.symbolIdToTokenId[symbolId])
+      unbuildableSymbolIds.insert(symbolId);
+  }
+
+  return BytePairEncoding(
+      std::move(normalizer),
+      std::move(settings),
+      std::move(bytePairEncoding.symbols),
+      std::move(pairKeyToMergedSymbolId),
+      std::move(bytePairEncoding.inlineTokenToTokenId),
+      std::move(bytePairEncoding.markupTokenToTokenId),
+      std::move(bytePairEncoding.symbolIdToTokenId),
+      std::move(bytePairEncoding.fallbackByteToTokenId),
+      std::move(unbuildableSymbolIds),
+      bytePairEncoding.areUnbuildableSymbolsTakenWhole
+  );
+}
+
+BytePairEncoding::BytePairEncoding(const BytePairEncoding& other) = default;
+BytePairEncoding::BytePairEncoding(BytePairEncoding&& other) = default;
+BytePairEncoding::~BytePairEncoding() = default;
+
+bool BytePairEncoding::operator==(const BytePairEncoding& other) const {
+  return settings_ == other.settings_ &&
+         normalizer_ == other.normalizer_ &&
+         symbols_.values() == other.symbols_.values() &&
+         pairKeyToMergedSymbolId_.values() == other.pairKeyToMergedSymbolId_.values() &&
+         inlineTokenToTokenId_.values() == other.inlineTokenToTokenId_.values() &&
+         markupTokenToTokenId_.values() == other.markupTokenToTokenId_.values() &&
+         symbolIdToTokenId_ == other.symbolIdToTokenId_ &&
+         fallbackByteToTokenId_ == other.fallbackByteToTokenId_ &&
+         unbuildableSymbolIds_ == other.unbuildableSymbolIds_ &&
+         areUnbuildableSymbolsTakenWhole_ == other.areUnbuildableSymbolsTakenWhole_;
+}
 
 std::span<const uint32_t> BytePairEncoding::WordCache::find(std::string_view word, uint64_t hash) {
   static_assert(WAYS_PER_SET == 2);
@@ -564,14 +790,17 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
     Normalizer normalizer
 ) {
   const auto validatedSettings = getValidatedSettings(settings, normalizer);
-  validateTrainOptions(trainOptions);
+  validateTrainOptions(trainOptions, validatedSettings.symbolUnit);
+
+  const std::vector<WordPattern> wordPatterns = buildWordPatterns(validatedSettings.wordSplitting);
 
   BytePairEncodingTrainer trainer(validatedSettings);
 
   const auto getVocabularySize = [&] {
     return trainer.symbols.size() +
            validatedSettings.inlineTokens.size() +
-           validatedSettings.markupTokens.size();
+           validatedSettings.markupTokens.size() +
+           (hasFallbackByteTokens(validatedSettings) ? 256 : 0);
   };
 
   // MEMORY OPTIMIZATION: separate scope to free up wordToCount once done with it
@@ -580,7 +809,9 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
         std::move(texts),
         normalizer,
         buildTrieUnits(validatedSettings.inlineTokens),
-        validatedSettings.wordSplitting
+        validatedSettings.textPrefix,
+        validatedSettings.wordSplitting,
+        wordPatterns
     );
 
     trainer.registerAlphabet(wordToCount);
@@ -588,8 +819,8 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
     if (std::cmp_greater(getVocabularySize(), trainOptions.maxVocabularySize))
       throw std::invalid_argument(
           std::format(
-              "maxVocabularySize {} is too small: the corpus, inline tokens and markup tokens need "
-              "at least {}",
+              "maxVocabularySize {} is too small: the corpus, inline tokens, markup tokens and "
+              "fallback byte tokens need at least {}",
               trainOptions.maxVocabularySize,
               getVocabularySize()
           )
@@ -606,7 +837,9 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
     const auto pairSymbol = trainer.symbols.values()[getLeftSymbolId(*mostFrequentPairKey)] +
                             trainer.symbols.values()[getRightSymbolId(*mostFrequentPairKey)];
     if (!isSymbolAllowedByCharacterClasses(
-            pairSymbol, validatedSettings.wordSplitting.wordDelimiter, trainOptions.characterClasses
+            pairSymbol,
+            getWordDelimiter(validatedSettings.wordSplitting),
+            trainOptions.characterClasses
         ) ||
         (trainOptions.maxTokenLength != 0 &&
          std::cmp_greater(getCharacterCount(pairSymbol), trainOptions.maxTokenLength)))
@@ -620,6 +853,7 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
   auto inlineTokenToTokenId = buildInlineTokenToTokenId(validatedSettings, trainer.symbols);
   auto markupTokenToTokenId = buildMarkupTokenToTokenId(validatedSettings, trainer.symbols);
   auto symbolIdToTokenId = buildSymbolIdToTokenId(trainer.symbols);
+  auto fallbackByteToTokenId = buildFallbackByteToTokenId(validatedSettings, trainer.symbols);
 
   return BytePairEncoding(
       std::move(normalizer),
@@ -628,7 +862,10 @@ BytePairEncoding BytePairEncoding::trainFromTexts(
       std::move(trainer.pairKeyToMergedSymbolId),
       std::move(inlineTokenToTokenId),
       std::move(markupTokenToTokenId),
-      std::move(symbolIdToTokenId)
+      std::move(symbolIdToTokenId),
+      std::move(fallbackByteToTokenId),
+      {},
+      false
   );
 }
 
@@ -679,38 +916,69 @@ void BytePairEncoding::encodeNormalizedParts(
     std::optional<WordCache&> cache
 ) const {
   RankedMergeEncoder rankedMergeEncoder(
-      settings_, symbols_, pairKeyToMergedSymbolId_, symbolIdToTokenId_, getFallbackTokenId()
+      settings_,
+      symbols_,
+      pairKeyToMergedSymbolId_,
+      symbolIdToTokenId_,
+      fallbackByteToTokenId_,
+      getFallbackTokenId()
   );
+
+  const auto tryPushingSymbol =
+      [&](std::string_view symbol, const auto& symbolHash, bool isUnbuildableSymbolAllowed) {
+        const auto it = symbols_.find(symbol, symbolHash);
+        if (it == symbols_.end())
+          return false;
+
+        const auto symbolId = static_cast<uint32_t>(it - symbols_.begin());
+        if (!isUnbuildableSymbolAllowed && unbuildableSymbolIds_.contains(symbolId))
+          return false;
+
+        tokenIds.push_back(symbolIdToTokenId_[symbolId]);
+        return true;
+      };
+
+  const auto mergeWordPart = [&](std::string_view wordPart, const auto& wordPartHash) {
+    if (!cache.has_value()) {
+      rankedMergeEncoder.encode(wordPart, tokenIds);
+      return;
+    }
+
+    if (const auto cachedTokenIds = cache->find(wordPart, wordPartHash.m_mixed_hash);
+        !cachedTokenIds.empty()) {
+      tokenIds.append_range(cachedTokenIds);
+      return;
+    }
+
+    const auto wordPartFirstTokenIdIndex = tokenIds.size();
+    rankedMergeEncoder.encode(wordPart, tokenIds);
+    cache->insert(
+        wordPart, wordPartHash.m_mixed_hash, std::span(tokenIds).subspan(wordPartFirstTokenIdIndex)
+    );
+  };
 
   splitWords(
       std::move(text),
       std::move(markupTokenPositions),
       inlineTokenTrieUnits_,
+      settings_.textPrefix,
       settings_.wordSplitting,
+      wordPatterns_,
       [&](std::string_view word) {
         const auto wordHash = symbols_.hash_for(word);
-
-        if (const auto it = symbols_.find(word, wordHash); it != symbols_.end()) {
-          tokenIds.push_back(symbolIdToTokenId_[it - symbols_.begin()]);
+        if (tryPushingSymbol(word, wordHash, areUnbuildableSymbolsTakenWhole_))
           return;
-        }
 
-        if (!cache.has_value()) {
-          rankedMergeEncoder.encode(word, tokenIds);
-          return;
-        }
+        splitAtUnspannedBytePairs(word, spannedBytePairs_, [&](std::string_view wordPart) {
+          if (wordPart.size() == word.size()) {
+            mergeWordPart(word, wordHash);
+            return;
+          }
 
-        if (const auto cachedTokenIds = cache->find(word, wordHash.m_mixed_hash);
-            !cachedTokenIds.empty()) {
-          tokenIds.append_range(cachedTokenIds);
-          return;
-        }
-
-        const auto wordFirstTokenIdIndex = tokenIds.size();
-        rankedMergeEncoder.encode(word, tokenIds);
-        cache->insert(
-            word, wordHash.m_mixed_hash, std::span(tokenIds).subspan(wordFirstTokenIdIndex)
-        );
+          const auto wordPartHash = symbols_.hash_for(wordPart);
+          if (!tryPushingSymbol(wordPart, wordPartHash, false))
+            mergeWordPart(wordPart, wordPartHash);
+        });
       },
       [&](std::string_view inlineToken) {
         tokenIds.push_back(inlineTokenToTokenId_.at(inlineToken));
@@ -791,10 +1059,12 @@ void BytePairEncoding::decode(
     const BytePairEncodingDecodeOptions& decodeOptions
 ) const {
   for (const TextOrMarkupToken& part : decodeParts(tokenIds, decodeOptions)) {
-    if (const auto* markupToken = std::get_if<MarkupToken>(&part))
-      text.append(markupToken->text);
-    else
+    if (const auto* markupToken = std::get_if<MarkupToken>(&part)) {
+      const auto it = settings_.markupTokenToDecodedText.find(markupToken->text);
+      text.append(it == settings_.markupTokenToDecodedText.end() ? markupToken->text : it->second);
+    } else {
       text.append(std::get<std::string>(part));
+    }
   }
 }
 
@@ -821,6 +1091,8 @@ std::vector<wdym::TextOrMarkupToken> BytePairEncoding::decodeParts(
       parts.emplace_back(MarkupToken{markupTokenToTokenId_.values()[token.index].first});
     } else if (token.kind == TokenKind::InlineToken) {
       textPart.append(inlineTokenToTokenId_.values()[token.index].first);
+    } else if (token.kind == TokenKind::FallbackByteToken) {
+      textPart.push_back(static_cast<char>(token.index));
     } else {
       textPart.append(symbols_.values()[token.index]);
     }
@@ -836,28 +1108,36 @@ std::vector<wdym::TextOrMarkupToken> BytePairEncoding::decodeParts(
                      return std::get<std::string>(part);
                    });
 
-  const auto* joinedPlacement =
-      std::get_if<JoinedDelimiterPlacement>(&settings_.wordSplitting.wordDelimiterPlacement);
+  // As in SentencePiece, markup tokens that decode to nothing don't keep the added space:
+  // https://github.com/google/sentencepiece/blob/v0.2.0/src/sentencepiece_processor.cc#L776-L810
+  const auto isFirstVisibleTokenSymbolOrInlineToken = [&] {
+    for (const uint32_t tokenId : tokenIds) {
+      const auto& token = tokenIdToTokenSource_[tokenId];
+      if (token.kind != TokenKind::MarkupToken)
+        return token.kind == TokenKind::Symbol || token.kind == TokenKind::InlineToken;
 
-  if (joinedPlacement != nullptr &&
-      joinedPlacement->addWordDelimiterAtTextEdge &&
-      !textParts.empty()) {
-    if (joinedPlacement->wordDelimiterAttachment == WordDelimiterAttachment::NextWord &&
-        textParts.front().starts_with(settings_.wordSplitting.wordDelimiter))
-      textParts.front().erase(0, settings_.wordSplitting.wordDelimiter.size());
-    else if (
-        joinedPlacement->wordDelimiterAttachment == WordDelimiterAttachment::PreviousWord &&
-        textParts.back().ends_with(settings_.wordSplitting.wordDelimiter)
-    )
-      textParts.back().erase(
-          textParts.back().size() - settings_.wordSplitting.wordDelimiter.size()
+      const auto it = settings_.markupTokenToDecodedText.find(
+          markupTokenToTokenId_.values()[token.index].first
       );
-  }
+      if (it != settings_.markupTokenToDecodedText.end() && !it->second.empty())
+        return false;
+    }
+
+    return false;
+  };
+
+  if (!settings_.textPrefix.empty() &&
+      !textParts.empty() &&
+      isFirstVisibleTokenSymbolOrInlineToken() &&
+      textParts.front().starts_with(settings_.textPrefix))
+    textParts.front().erase(0, settings_.textPrefix.size());
 
   if (const auto* replacement = std::get_if<std::string>(&decodeOptions.invalidUtf8Fallback))
     for (std::string& text : textParts) {
       std::string replacedText;
-      if (tryReplacingInvalidUtf8(text, *replacement, replacedText))
+      if (tryReplacingInvalidUtf8(
+              text, *replacement, settings_.invalidUtf8ReplacementUnit, replacedText
+          ))
         text = std::move(replacedText);
     }
 
@@ -875,6 +1155,9 @@ std::optional<uint32_t> BytePairEncoding::tokenToId(std::string_view token) cons
 
   if (const auto symbolId = getSymbolId(symbols_, token))
     return symbolIdToTokenId_[*symbolId];
+
+  if (token.size() == 1 && !fallbackByteToTokenId_.empty())
+    return fallbackByteToTokenId_[static_cast<uint8_t>(token.front())];
 
   return std::nullopt;
 }
@@ -897,6 +1180,9 @@ std::optional<std::string_view> BytePairEncoding::idToToken(uint32_t tokenId) co
 
   if (token.kind == TokenKind::InlineToken)
     return inlineTokenToTokenId_.values()[token.index].first;
+
+  if (token.kind == TokenKind::FallbackByteToken)
+    return std::string_view(&BYTES[token.index], 1);
 
   return symbols_.values()[token.index];
 }
@@ -926,37 +1212,48 @@ std::vector<std::byte> BytePairEncoding::toBytes() const {
     unknownCharacterFallback = schema::CreateDropCharacter(builder).Union();
   }
 
-  auto wordDelimiterPlacementType = schema::WordDelimiterPlacement::NONE;
-  flatbuffers::Offset<void> wordDelimiterPlacement;
-  if (const auto* joinedPlacement =
-          std::get_if<JoinedDelimiterPlacement>(&settings_.wordSplitting.wordDelimiterPlacement)) {
-    wordDelimiterPlacementType = schema::WordDelimiterPlacement::JoinedDelimiterPlacement;
-    wordDelimiterPlacement =
-        schema::CreateJoinedDelimiterPlacement(
+  auto wordSplittingType = schema::WordSplitting::NONE;
+  flatbuffers::Offset<void> wordSplitting;
+  if (const auto* delimiterSplitting = std::get_if<DelimiterSplitting>(&settings_.wordSplitting)) {
+    wordSplittingType = schema::WordSplitting::DelimiterSplitting;
+    wordSplitting =
+        schema::CreateDelimiterSplitting(
             builder,
-            static_cast<schema::WordDelimiterAttachment>(joinedPlacement->wordDelimiterAttachment),
-            static_cast<schema::ExtraWordDelimiters>(joinedPlacement->extraWordDelimiters),
-            joinedPlacement->addWordDelimiterAtTextEdge
+            builder.CreateString(delimiterSplitting->wordDelimiter),
+            static_cast<schema::WordDelimiterPlacement>(delimiterSplitting->wordDelimiterPlacement)
         )
             .Union();
   } else if (
-      const auto* lonePlacement =
-          std::get_if<LoneDelimiterPlacement>(&settings_.wordSplitting.wordDelimiterPlacement)
+      const auto* patternSplitting = std::get_if<PatternSplitting>(&settings_.wordSplitting)
   ) {
-    wordDelimiterPlacementType = schema::WordDelimiterPlacement::LoneDelimiterPlacement;
-    wordDelimiterPlacement =
-        schema::CreateLoneDelimiterPlacement(builder, lonePlacement->dropExtraWordDelimiters)
-            .Union();
+    wordSplittingType = schema::WordSplitting::PatternSplitting;
+    wordSplitting = schema::CreatePatternSplitting(
+                        builder, builder.CreateVectorOfStrings(patternSplitting->wordPatterns)
+    )
+                        .Union();
+  } else {
+    wordSplittingType = schema::WordSplitting::NoSplitting;
+    wordSplitting = schema::CreateNoSplitting(builder).Union();
   }
 
-  const auto wordSplitting = schema::CreateWordSplittingSettings(
-      builder,
-      builder.CreateString(settings_.wordSplitting.wordDelimiter),
-      wordDelimiterPlacementType,
-      wordDelimiterPlacement
-  );
+  std::vector<flatbuffers::Offset<schema::MarkupTokenDecodedText>> markupTokenDecodedTexts;
+  for (const auto& [markupToken, decodedText] : settings_.markupTokenToDecodedText)
+    markupTokenDecodedTexts.push_back(
+        schema::CreateMarkupTokenDecodedText(
+            builder, builder.CreateString(markupToken), builder.CreateString(decodedText)
+        )
+    );
+
   const auto settings = schema::CreateBytePairEncodingSettings(
-      builder, wordSplitting, unknownCharacterFallbackType, unknownCharacterFallback
+      builder,
+      wordSplittingType,
+      wordSplitting,
+      builder.CreateString(settings_.textPrefix),
+      static_cast<schema::SymbolUnit>(settings_.symbolUnit),
+      unknownCharacterFallbackType,
+      unknownCharacterFallback,
+      builder.CreateVector(markupTokenDecodedTexts),
+      static_cast<schema::InvalidUtf8ReplacementUnit>(settings_.invalidUtf8ReplacementUnit)
   );
 
   std::string symbolBytes;
@@ -992,7 +1289,10 @@ std::vector<std::byte> BytePairEncoding::toBytes() const {
       builder.CreateVectorOfStructs(merges),
       builder.CreateVector(symbolIdToTokenId_),
       builder.CreateVector(inlineTokens),
-      builder.CreateVector(markupTokens)
+      builder.CreateVector(markupTokens),
+      builder.CreateVector(fallbackByteToTokenId_),
+      builder.CreateVector(unbuildableSymbolIds_.values()),
+      areUnbuildableSymbolsTakenWhole_
   );
   return finishTokenizerFile(builder, normalizer_, schema::Model::BytePairEncoding, model.Union());
 }
@@ -1005,37 +1305,41 @@ BytePairEncoding BytePairEncoding::fromBytes(std::span<const std::byte> bytes) {
 
   const schema::Tokenizer& tokenizer = getVerifiedTokenizerFile(bytes);
   const schema::BytePairEncoding* model = tokenizer.model_as_BytePairEncoding();
-  if (model == nullptr ||
-      model->settings() == nullptr ||
-      model->settings()->word_splitting() == nullptr)
+  if (model == nullptr || model->settings() == nullptr)
     throw std::invalid_argument("the tokenizer file doesn't hold a complete BytePairEncoding");
 
   BytePairEncodingSettings settings;
   const schema::BytePairEncodingSettings* settingsTable = model->settings();
-  const schema::WordSplittingSettings* wordSplittingTable = settingsTable->word_splitting();
-  settings.wordSplitting.wordDelimiter = toStringView(wordSplittingTable->word_delimiter());
-  if (const auto* joinedPlacementTable =
-          wordSplittingTable->word_delimiter_placement_as_JoinedDelimiterPlacement()) {
-    if (joinedPlacementTable->word_delimiter_attachment() > schema::WordDelimiterAttachment::MAX)
-      throw std::invalid_argument("the tokenizer file has an unknown wordDelimiterAttachment");
-    if (joinedPlacementTable->extra_word_delimiters() > schema::ExtraWordDelimiters::MAX)
-      throw std::invalid_argument("the tokenizer file has an unknown extraWordDelimiters");
-    settings.wordSplitting.wordDelimiterPlacement = JoinedDelimiterPlacement{
-        .wordDelimiterAttachment =
-            static_cast<WordDelimiterAttachment>(joinedPlacementTable->word_delimiter_attachment()),
-        .extraWordDelimiters =
-            static_cast<ExtraWordDelimiters>(joinedPlacementTable->extra_word_delimiters()),
-        .addWordDelimiterAtTextEdge = joinedPlacementTable->add_word_delimiter_at_text_edge(),
+  if (const auto* delimiterSplittingTable = settingsTable->word_splitting_as_DelimiterSplitting()) {
+    if (delimiterSplittingTable->word_delimiter_placement() > schema::WordDelimiterPlacement::MAX)
+      throw std::invalid_argument("the tokenizer file has an unknown wordDelimiterPlacement");
+
+    settings.wordSplitting = DelimiterSplitting{
+        .wordDelimiter = std::string(toStringView(delimiterSplittingTable->word_delimiter())),
+        .wordDelimiterPlacement = static_cast<WordDelimiterPlacement>(
+            delimiterSplittingTable->word_delimiter_placement()
+        ),
     };
   } else if (
-      const auto* lonePlacementTable =
-          wordSplittingTable->word_delimiter_placement_as_LoneDelimiterPlacement()
-  )
-    settings.wordSplitting.wordDelimiterPlacement = LoneDelimiterPlacement{
-        .dropExtraWordDelimiters = lonePlacementTable->drop_extra_word_delimiters(),
-    };
-  else
-    throw std::invalid_argument("the tokenizer file has an unreadable wordDelimiterPlacement");
+      const auto* patternSplittingTable = settingsTable->word_splitting_as_PatternSplitting()
+  ) {
+    PatternSplitting patternSplitting;
+    if (const auto* wordPatterns = patternSplittingTable->word_patterns())
+      for (const flatbuffers::String* wordPattern : *wordPatterns)
+        patternSplitting.wordPatterns.emplace_back(wordPattern->string_view());
+
+    settings.wordSplitting = std::move(patternSplitting);
+  } else if (settingsTable->word_splitting_as_NoSplitting() != nullptr) {
+    settings.wordSplitting = NoSplitting{};
+  } else {
+    throw std::invalid_argument("the tokenizer file has an unreadable wordSplitting");
+  }
+
+  settings.textPrefix = std::string(toStringView(settingsTable->text_prefix()));
+
+  if (settingsTable->symbol_unit() > schema::SymbolUnit::MAX)
+    throw std::invalid_argument("the tokenizer file has an unknown symbolUnit");
+  settings.symbolUnit = static_cast<SymbolUnit>(settingsTable->symbol_unit());
 
   if (settingsTable->unknown_character_fallback_as_ByteFallback() != nullptr)
     settings.unknownCharacterFallback = ByteFallback{};
@@ -1048,6 +1352,25 @@ BytePairEncoding BytePairEncoding::fromBytes(std::span<const std::byte> bytes) {
     settings.unknownCharacterFallback = DropCharacter{};
   else
     throw std::invalid_argument("the tokenizer file has an unreadable unknownCharacterFallback");
+
+  if (settingsTable->markup_token_decoded_texts() != nullptr)
+    for (
+        const schema::MarkupTokenDecodedText* markupTokenDecodedText :
+        *settingsTable->markup_token_decoded_texts()
+    ) {
+      const std::string_view markupToken = toStringView(markupTokenDecodedText->markup_token());
+      if (!settings.markupTokenToDecodedText
+               .emplace(markupToken, toStringView(markupTokenDecodedText->decoded_text()))
+               .second)
+        throw std::invalid_argument(
+            std::format(
+                "the tokenizer file has two decoded texts for the markup token {:?}", markupToken
+            )
+        );
+    }
+
+  settings.invalidUtf8ReplacementUnit =
+      toInvalidUtf8ReplacementUnit(settingsTable->invalid_utf8_replacement_unit());
 
   Normalizer normalizer = readNormalizer(tokenizer);
 
@@ -1120,34 +1443,22 @@ BytePairEncoding BytePairEncoding::fromBytes(std::span<const std::byte> bytes) {
     }
   }
 
-  const size_t tokenCount =
-      symbols.size() + inlineTokenToTokenId.size() + markupTokenToTokenId.size();
-  std::vector<bool> areTokenIdsUsed(tokenCount, false);
-  // TODO: refactor to allow token ids outside of [0, token count] range
-  const auto checkIsTokenIdUsed = [&](uint32_t tokenId) {
-    if (tokenId >= tokenCount || areTokenIdsUsed[tokenId])
-      throw std::invalid_argument("the tokenizer file's token IDs aren't dense and unique");
+  const std::span<const uint32_t> fallbackByteToTokenId =
+      toSpan(model->fallback_byte_to_token_id());
+  validateTokenIds(
+      symbolIdToTokenId,
+      inlineTokenToTokenId,
+      markupTokenToTokenId,
+      fallbackByteToTokenId,
+      hasFallbackByteTokens(settings)
+  );
 
-    areTokenIdsUsed[tokenId] = true;
-  };
-
-  for (const uint32_t tokenId : symbolIdToTokenId)
-    checkIsTokenIdUsed(tokenId);
-
-  for (const auto& [_, tokenId] : inlineTokenToTokenId)
-    checkIsTokenIdUsed(tokenId);
-
-  for (const auto& [_, tokenId] : markupTokenToTokenId)
-    checkIsTokenIdUsed(tokenId);
+  unordered_dense::set<uint32_t> unbuildableSymbolIds;
+  for (const uint32_t symbolId : toSpan(model->unbuildable_symbol_ids()))
+    if (symbolId >= symbols.size() || !unbuildableSymbolIds.insert(symbolId).second)
+      throw std::invalid_argument("the tokenizer file has an inconsistent unbuildable symbol ID");
 
   settings = getValidatedSettings(std::move(settings), normalizer);
-
-  if (std::holds_alternative<ByteFallback>(settings.unknownCharacterFallback))
-    for (int byte = 0; byte < 256; ++byte)
-      if (!symbols.contains(std::string(1, static_cast<char>(byte))))
-        throw std::invalid_argument(
-            "the tokenizer file uses byte fallback without all 256 byte symbols"
-        );
 
   return BytePairEncoding(
       std::move(normalizer),
@@ -1156,7 +1467,10 @@ BytePairEncoding BytePairEncoding::fromBytes(std::span<const std::byte> bytes) {
       std::move(pairKeyToMergedSymbolId),
       std::move(inlineTokenToTokenId),
       std::move(markupTokenToTokenId),
-      std::vector<uint32_t>(symbolIdToTokenId.begin(), symbolIdToTokenId.end())
+      std::vector<uint32_t>(symbolIdToTokenId.begin(), symbolIdToTokenId.end()),
+      std::vector<uint32_t>(fallbackByteToTokenId.begin(), fallbackByteToTokenId.end()),
+      std::move(unbuildableSymbolIds),
+      model->are_unbuildable_symbols_taken_whole()
   );
 }
 
