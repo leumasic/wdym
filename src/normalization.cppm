@@ -83,7 +83,7 @@ struct CompiledNormalizationStep {
   bool operator==(const CompiledNormalizationStep&) const = default;
 };
 
-class Normalizer {
+export class Normalizer {
  public:
   explicit Normalizer(const NormalizationSettings& settings);
   explicit Normalizer(

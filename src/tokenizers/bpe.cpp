@@ -167,10 +167,7 @@ void validateTrainOptions(
     );
 
   if (symbolUnit == wdym::SymbolUnit::Byte && !trainOptions.characterClasses.empty())
-    throw std::invalid_argument(
-        "characterClasses don't work with SymbolUnit::Byte, because a class can't be checked "
-        "until a character's bytes are merged"
-    );
+    throw std::invalid_argument("characterClasses don't work with SymbolUnit::Byte");
 
   validateCharacterClasses(trainOptions.characterClasses);
 }
