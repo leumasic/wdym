@@ -13,7 +13,8 @@ npm install @leumasic/wdym
 ```
 
 > [!NOTE]
-> **Requirement**: Node.js 20 or newer on Linux with glibc, on x64 or arm64.
+> **Requirement**: Node.js 20 or newer, or a browser. The package is WebAssembly, so it runs on any
+> system.
 
 ## Usage
 
@@ -27,15 +28,19 @@ const tokenizer = await BytePairEncoding.train({
   maxVocabularySize: 300,
 });
 
-// Alternatively, train the tokenizer from a list of files
-const tokenizerTrainedFromFiles = await BytePairEncoding.train({
-  input: ["first.txt", "second.txt"],
-  maxVocabularySize: 300,
-});
-
 const tokenIds = tokenizer.encode("hello world");
 console.log(tokenIds, tokenizer.decode(tokenIds));
 
-tokenizer.save("tokenizer.wdym");
-const loaded = BytePairEncoding.load("tokenizer.wdym");
+const bytes = tokenizer.toBytes();
+const loaded = BytePairEncoding.fromBytes(bytes);
+```
+
+A tokenizer's memory lives in WebAssembly, so free it with `delete()` when you're done with it.
+With `using`, that happens at the end of the scope:
+
+```js
+{
+  using tokenizer = BytePairEncoding.fromBytes(bytes);
+  tokenizer.encode("hello world");
+}
 ```

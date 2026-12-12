@@ -20,17 +20,8 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "prebuilds/"
-  ],
-  "os": [
-    "linux"
-  ],
-  "cpu": [
-    "x64",
-    "arm64"
-  ],
-  "libc": [
-    "glibc"
+    "interfaces.d.ts",
+    "wasm/"
   ],
   "publishConfig": {
     "access": "public"
@@ -39,6 +30,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "cd ../.. && cmake --preset node && cmake --build --preset node"
+    "build": "./build-wasm.sh"
   }
 }

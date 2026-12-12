@@ -1,4 +1,4 @@
-FROM docker.io/library/fedora:44
+FROM docker.io/library/fedora:45
 
 RUN dnf install -y \
     curl \
@@ -7,6 +7,7 @@ RUN dnf install -y \
     gcc-c++ \
     make \
     ninja-build \
+    patch \
     tar \
     gzip \
     findutils \

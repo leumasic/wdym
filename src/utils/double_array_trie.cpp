@@ -1,6 +1,8 @@
 module;
 
 #include <darts.h>
+// TODO: Delete include statement once Clang builds typescript binding just fine without it
+#include <vector>
 
 module wdym;
 

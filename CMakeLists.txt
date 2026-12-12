@@ -15,7 +15,8 @@ if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(WDYM_BUILD_PYTHON "Build the nanobind Python extension" OFF)
-option(WDYM_BUILD_NODE "Build the Node-API addon" OFF)
+option(WDYM_GENERATE_TYPESCRIPT_TYPES "Generate the WebAssembly build's bound types and TypeScript declarations" OFF)
+option(WDYM_BUILD_WASM "Build the WebAssembly module (configure with emcmake)" OFF)
 option(WDYM_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 
 include(FetchContent)
@@ -28,6 +29,15 @@ FetchContent_Declare(unordered_dense
   SYSTEM
 )
 FetchContent_MakeAvailable(unordered_dense)
+
+FetchContent_Declare(nlohmann_json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG        v3.12.0
+  GIT_SHALLOW    TRUE
+  EXCLUDE_FROM_ALL
+  SYSTEM
+)
+FetchContent_MakeAvailable(nlohmann_json)
 
 FetchContent_Declare(darts_clone
   GIT_REPOSITORY https://github.com/s-yata/darts-clone.git
@@ -48,6 +58,22 @@ FetchContent_Declare(flatbuffers
 )
 FetchContent_MakeAvailable(flatbuffers)
 
+set(PCRE2_BUILD_PCRE2GREP OFF)
+set(PCRE2_BUILD_TESTS OFF)
+set(PCRE2_SHOW_REPORT OFF)
+set(PCRE2_STATIC_PIC ON)
+if (NOT EMSCRIPTEN)
+  set(PCRE2_SUPPORT_JIT ON CACHE BOOL "Compile word splitting patterns to machine code")
+endif()
+FetchContent_Declare(pcre2
+  GIT_REPOSITORY https://github.com/PCRE2Project/pcre2.git
+  GIT_TAG        pcre2-10.49
+  GIT_SHALLOW    TRUE
+  EXCLUDE_FROM_ALL
+  SYSTEM
+)
+FetchContent_MakeAvailable(pcre2)
+
 set(WDYM_SCHEMAS
   ${PROJECT_SOURCE_DIR}/src/normalization.fbs
   ${PROJECT_SOURCE_DIR}/src/inline_token.fbs
@@ -62,20 +88,29 @@ set(WDYM_GENERATED_HEADERS
   ${WDYM_GENERATED_DIR}/bpe_generated.h
   ${WDYM_GENERATED_DIR}/tokenizer_generated.h)
 
+if (EMSCRIPTEN)
+  find_program(WDYM_FLATC flatc REQUIRED DOC "A native flatc, since Emscripten would build flatc as WebAssembly")
+else()
+  set(WDYM_FLATC flatc)
+endif()
+
 add_custom_command(
   OUTPUT ${WDYM_GENERATED_HEADERS}
-  COMMAND flatc --cpp --scoped-enums
+  COMMAND ${WDYM_FLATC} --cpp --scoped-enums
     -I ${PROJECT_SOURCE_DIR}/src
     -o ${WDYM_GENERATED_DIR}
     ${WDYM_SCHEMAS}
-  DEPENDS flatc ${WDYM_SCHEMAS}
+  DEPENDS ${WDYM_FLATC} ${WDYM_SCHEMAS}
   VERBATIM
 )
 
 add_library(wdym STATIC
+  src/compatibility/hugging_face_bpe.cpp
+  src/compatibility/sentencepiece_bpe.cpp
   src/normalization.cpp
-  src/tokenizers/byte_level_bpe.cpp
   src/tokenizers/bpe.cpp
+  src/utils/double_array_trie.cpp
+  src/word_splitting.cpp
   ${WDYM_GENERATED_HEADERS}
 )
 add_library(wdym::wdym ALIAS wdym)
@@ -91,104 +126,38 @@ target_sources(wdym PUBLIC
     src/word_splitting.cppm
     src/training_rules.cppm
     src/tokenizer.cppm
-    src/tokenizers/bpe.cppm
-    src/tokenizers/byte_level_bpe.cppm)
+    src/tokenizers/bpe.cppm)
 target_sources(wdym PRIVATE
   FILE_SET private_modules TYPE CXX_MODULES BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    src/compatibility/pieces.cppm
+    src/compatibility/sentencepiece_model.cppm
+    src/generated/unicode_data.cppm
     src/tokenizer_file.cppm)
 target_compile_features(wdym PUBLIC cxx_std_26)
 target_compile_options(wdym PRIVATE -Wall -Wextra)
-# BUILD_INTERFACE keeps this header-only dependency out of the installed wdymTargets export
-target_link_libraries(wdym PRIVATE $<BUILD_INTERFACE:unordered_dense::unordered_dense>)
+# BUILD_INTERFACE keeps these header-only dependencies out of the installed wdymTargets export
+target_link_libraries(wdym PRIVATE
+  $<BUILD_INTERFACE:unordered_dense::unordered_dense>
+  $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>)
+target_sources(wdym PRIVATE $<TARGET_OBJECTS:pcre2-8-static>)
+target_compile_definitions(wdym PRIVATE PCRE2_STATIC)
 target_include_directories(wdym SYSTEM PRIVATE
+  $<BUILD_INTERFACE:${pcre2_BINARY_DIR}/interface>
   $<BUILD_INTERFACE:${darts_clone_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${flatbuffers_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${WDYM_GENERATED_DIR}>)
 set_target_properties(wdym PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-if (WDYM_BUILD_PYTHON OR WDYM_BUILD_NODE)
-  add_library(wdym_binding_reflection STATIC)
-  target_sources(wdym_binding_reflection PUBLIC
-    FILE_SET CXX_MODULES FILES bindings/binding_reflection.cppm)
-  target_compile_features(wdym_binding_reflection PUBLIC cxx_std_26)
-  target_compile_options(wdym_binding_reflection PUBLIC -freflection)
-  set_target_properties(wdym_binding_reflection PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if (WDYM_BUILD_PYTHON OR WDYM_GENERATE_TYPESCRIPT_TYPES)
+  add_subdirectory(bindings)
 endif()
 
 if (WDYM_BUILD_PYTHON)
-  find_package(Python 3.12 COMPONENTS Interpreter Development.Module REQUIRED
-    OPTIONAL_COMPONENTS Development.SABIModule)
-
-  FetchContent_Declare(nanobind
-    GIT_REPOSITORY https://github.com/wjakob/nanobind.git
-    GIT_TAG        v3.1.0
-    GIT_SHALLOW    TRUE
-    EXCLUDE_FROM_ALL
-    SYSTEM
-  )
-  FetchContent_MakeAvailable(nanobind)
-
-  nanobind_add_module(wdym_ext NB_STATIC STABLE_ABI NOMINSIZE bindings/python/wdym_binding.cpp)
-  target_link_libraries(wdym_ext PRIVATE wdym::wdym wdym_binding_reflection)
-  # nanobind's old CMake policy range turns off module scanning for its targets
-  set_target_properties(wdym_ext PROPERTIES CXX_SCAN_FOR_MODULES ON)
-  install(TARGETS wdym_ext LIBRARY DESTINATION wdym COMPONENT python EXCLUDE_FROM_ALL)
+  add_subdirectory(bindings/python)
 endif()
 
-if (WDYM_BUILD_NODE)
-  FetchContent_Declare(node_api_headers
-    GIT_REPOSITORY https://github.com/nodejs/node-api-headers.git
-    GIT_TAG        v1.9.0
-    GIT_SHALLOW    TRUE
-    EXCLUDE_FROM_ALL
-    SYSTEM
-  )
-  FetchContent_Declare(node_addon_api
-    GIT_REPOSITORY https://github.com/nodejs/node-addon-api.git
-    GIT_TAG        v8.9.2
-    GIT_SHALLOW    TRUE
-    EXCLUDE_FROM_ALL
-    SYSTEM
-  )
-  FetchContent_MakeAvailable(node_api_headers node_addon_api)
-
-  find_program(NODE_EXECUTABLE node REQUIRED)
-  execute_process(
-    COMMAND "${NODE_EXECUTABLE}" -p "process.platform + '-' + process.arch"
-    OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE WDYM_NODE_PLATFORM
-    COMMAND_ERROR_IS_FATAL ANY)
-
-  add_library(wdym_node MODULE bindings/typescript/wdym_binding.cpp)
-  target_link_libraries(wdym_node PRIVATE wdym::wdym wdym_binding_reflection)
-  target_include_directories(wdym_node SYSTEM PRIVATE
-    ${node_api_headers_SOURCE_DIR}/include
-    ${node_addon_api_SOURCE_DIR})
-
-  target_compile_definitions(wdym_node PRIVATE
-    NODE_ADDON_API_CPP_EXCEPTIONS
-    NODE_ADDON_API_CPP_EXCEPTIONS_ALL)
-
-  # Bind calls to the addon's own definitions, not to older copies in the
-  # libstdc++ Node loaded
-  target_link_options(wdym_node PRIVATE -Wl,-Bsymbolic)
-
-  set_target_properties(wdym_node PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME wdym
-    SUFFIX .node
-    CXX_VISIBILITY_PRESET hidden
-    LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bindings/typescript/prebuilds/${WDYM_NODE_PLATFORM})
-
-  add_executable(wdym_typescript_declarations bindings/typescript/declarations.cpp)
-  target_link_libraries(wdym_typescript_declarations PRIVATE wdym::wdym wdym_binding_reflection)
-  set(WDYM_TYPESCRIPT_DECLARATIONS ${PROJECT_SOURCE_DIR}/bindings/typescript/index.d.ts)
-  add_custom_command(
-    OUTPUT ${WDYM_TYPESCRIPT_DECLARATIONS}
-    COMMAND wdym_typescript_declarations ${WDYM_TYPESCRIPT_DECLARATIONS}
-    DEPENDS wdym_typescript_declarations
-    VERBATIM)
-  add_custom_target(wdym_typescript_declarations_file DEPENDS ${WDYM_TYPESCRIPT_DECLARATIONS})
-  add_dependencies(wdym_node wdym_typescript_declarations_file)
+if (WDYM_GENERATE_TYPESCRIPT_TYPES OR WDYM_BUILD_WASM)
+  add_subdirectory(bindings/typescript)
 endif()
 
 if (WDYM_BUILD_TESTS)
