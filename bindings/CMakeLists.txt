@@ -1,0 +1,6 @@
+add_library(wdym_binding_reflection STATIC)
+target_sources(wdym_binding_reflection PUBLIC
+  FILE_SET CXX_MODULES FILES binding_reflection.cppm)
+target_compile_features(wdym_binding_reflection PUBLIC cxx_std_26)
+target_compile_options(wdym_binding_reflection PUBLIC -freflection)
+set_target_properties(wdym_binding_reflection PROPERTIES POSITION_INDEPENDENT_CODE ON)

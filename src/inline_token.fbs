@@ -1,0 +1,6 @@
+namespace wdym.schema;
+
+table InlineToken {
+  text: string;
+  token_id: uint32;
+}

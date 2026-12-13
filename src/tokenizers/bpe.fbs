@@ -1,22 +1,58 @@
+include "inline_token.fbs";
 include "markup_token.fbs";
+include "normalization.fbs";
 
 namespace wdym.schema;
 
 table ByteFallback {}
 
+table DropCharacter {}
+
 union UnknownCharacterFallback {
   ByteFallback,
-  SymbolFallback: string,
-  MarkupTokenFallback: string
+  MarkupTokenFallback: string,
+  DropCharacter
+}
+
+enum WordDelimiterPlacement : ubyte {
+  Joined,
+  Lone
+}
+
+table DelimiterSplitting {
+  word_delimiter: string;
+  word_delimiter_placement: WordDelimiterPlacement;
+}
+
+table PatternSplitting {
+  word_patterns: [string];
+}
+
+table NoSplitting {}
+
+union WordSplitting {
+  DelimiterSplitting,
+  PatternSplitting,
+  NoSplitting
+}
+
+enum SymbolUnit : ubyte {
+  Character,
+  Byte
+}
+
+table MarkupTokenDecodedText {
+  markup_token: string;
+  decoded_text: string;
 }
 
 table BytePairEncodingSettings {
-  word_delimiter: string;
-  word_prefix: string;
-  word_suffix: string;
-  adjoin_prefix: bool;
-  adjoin_suffix: bool;
+  word_splitting: WordSplitting;
+  text_prefix: string;
+  symbol_unit: SymbolUnit;
   unknown_character_fallback: UnknownCharacterFallback;
+  markup_token_decoded_texts: [MarkupTokenDecodedText];
+  invalid_utf8_replacement_unit: InvalidUtf8ReplacementUnit;
 }
 
 struct Merge {
@@ -40,5 +76,10 @@ table BytePairEncoding {
 
   // Stored here instead of (redundantly) in BytePairEncodingSettings because
   // token ids tied to the tokenizer only come after building it
+  inline_tokens: [InlineToken];
   markup_tokens: [MarkupToken];
+
+  fallback_byte_to_token_id: [uint32];
+  unbuildable_symbol_ids: [uint32];
+  are_unbuildable_symbols_taken_whole: bool;
 }

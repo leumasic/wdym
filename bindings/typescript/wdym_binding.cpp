@@ -1,82 +1,148 @@
-#include <napi.h>
+#include <emscripten/bind.h>
+#include <emscripten/val.h>
 
-import std;
+#include <array>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <format>
+#include <limits>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
 import wdym;
-import binding_reflection;
 
-namespace fs = std::filesystem;
+template <typename Struct, typename Member>
+struct BoundField {
+  using MemberType = Member;
+
+  const char* name;
+  Member Struct::* member;
+  bool isRequired;
+};
+
+template <typename Struct>
+struct BoundStruct;
+
+template <typename Enum>
+struct BoundEnum;
+
+template <typename Tokenizer>
+struct BoundTokenizer;
+
+#include "bound_types.h"
+
+using emscripten::val;
+
+template <typename T, template <typename...> typename Template>
+constexpr bool IS_TEMPLATE_SPECIALIZATION_OF = false;
+template <template <typename...> typename Template, typename... Arguments>
+constexpr bool IS_TEMPLATE_SPECIALIZATION_OF<Template<Arguments...>, Template> = true;
+
+[[noreturn]] void throwJsError(const char* errorType, const std::string& message) {
+  val::global(errorType).new_(message).throw_();
+}
+
+val writeExceptionToJs(const std::exception& exception) {
+  return val::global("Error").new_(std::string(exception.what()));
+}
+
+template <auto function>
+struct JsErrorConverter;
+
+template <typename Result, typename... Arguments, Result (*function)(Arguments...)>
+struct JsErrorConverter<function> {
+  static Result call(Arguments... arguments) {
+    std::optional<val> error;
+    try {
+      return function(std::forward<Arguments>(arguments)...);
+    } catch (const std::exception& exception) {
+      error = writeExceptionToJs(exception);
+    }
+
+    error->throw_();
+  }
+};
+
+bool isJsObject(const val& value) {
+  return !value.isNull() && value.typeOf().as<std::string>() == "object";
+}
 
 template <typename T>
-T fromJs(const Napi::Value& value, const std::string& name);
+T readFromJs(const val& value, const std::string& name);
 
 template <typename T>
-T structFromJs(const Napi::Value& value, const std::string& name) {
-  if (!value.IsObject())
-    throw Napi::TypeError::New(value.Env(), name + " must be an object");
+T readStructFromJs(const val& value, const std::string& name) {
+  if (!isJsObject(value))
+    throwJsError("TypeError", name + " must be an object");
 
-  const auto object = value.As<Napi::Object>();
   T result{};
 
-  template for (constexpr auto field : getFields(^^T)) {
-    const std::string fieldName = name + "." + getIdentifier(field);
-    const Napi::Value fieldValue = object.Get(getIdentifier(field));
+  template for (constexpr auto boundField : BoundStruct<T>::FIELDS) {
+    const std::string fieldName = name + "." + boundField.name;
+    const val fieldValue = value[boundField.name];
 
-    if (!fieldValue.IsUndefined())
-      result.[:field:] = fromJs<typename[:std::meta::type_of(field):]>(fieldValue, fieldName);
-    else if (!std::meta::has_default_member_initializer(field))
-      throw Napi::TypeError::New(value.Env(), fieldName + " is required");
+    if (!fieldValue.isUndefined())
+      result.*boundField.member =
+          readFromJs<typename decltype(boundField)::MemberType>(fieldValue, fieldName);
+    else if (boundField.isRequired)
+      throwJsError("TypeError", fieldName + " is required");
   }
 
   return result;
 }
 
-template <typename Variant>
-Variant variantFromJs(const Napi::Value& value, const std::string& name) {
-  static constexpr auto ALTERNATIVES =
-      std::define_static_array(std::meta::template_arguments_of(^^Variant));
+template <typename... Alternatives>
+std::variant<Alternatives...> readVariantFromJs(
+    const val& value,
+    const std::string& name,
+    std::type_identity<std::variant<Alternatives...>>
+) {
+  template for (constexpr auto alternative : {std::type_identity<Alternatives>{}...}) {
+    using Alternative = typename decltype(alternative)::type;
 
-  template for (constexpr auto alternative : ALTERNATIVES) {
-    using Alternative = typename[:alternative:];
-
-    if constexpr (std::same_as<Alternative, std::monostate>) {
-      if (value.IsNull() || value.IsUndefined())
-        return Alternative{};
-    } else if constexpr (std::same_as<Alternative, std::string>) {
-      if (value.IsString())
-        return fromJs<Alternative>(value, name);
+    if constexpr (std::same_as<Alternative, std::string>) {
+      if (value.isString())
+        return readFromJs<Alternative>(value, name);
     } else {
-      if (value.IsObject() &&
-          value.As<Napi::Object>().Get("type").StrictEquals(
-              Napi::String::New(value.Env(), getIdentifier(alternative))
-          ))
-        return structFromJs<Alternative>(value, name);
+      if (isJsObject(value) && value["type"].strictlyEquals(val(BoundStruct<Alternative>::NAME)))
+        return readStructFromJs<Alternative>(value, name);
     }
   }
 
-  throw Napi::TypeError::New(value.Env(), name + " does not match any of its allowed types");
+  throwJsError("TypeError", name + " does not match any of its allowed types");
 }
 
 template <typename T>
-T fromJs(const Napi::Value& value, const std::string& name) {
-  const Napi::Env env = value.Env();
+T readFromJs(const val& value, const std::string& name) {
+  if constexpr (std::same_as<T, bool>) {
+    if (!value.isTrue() && !value.isFalse())
+      throwJsError("TypeError", name + " must be a boolean");
 
-  if constexpr (std::same_as<T, std::monostate>) {
-    if (!value.IsNull() && !value.IsUndefined())
-      throw Napi::TypeError::New(env, name + " must be null or undefined");
-    return T{};
-  } else if constexpr (std::same_as<T, bool>) {
-    if (!value.IsBoolean())
-      throw Napi::TypeError::New(env, name + " must be a boolean");
-    return value.As<Napi::Boolean>().Value();
+    return value.isTrue();
+  } else if constexpr (std::same_as<T, char32_t>) {
+    return readFromJs<std::uint32_t>(value, name);
   } else if constexpr (std::integral<T>) {
-    if (!value.IsNumber())
-      throw Napi::TypeError::New(env, name + " must be a number");
+    if (!value.isNumber())
+      throwJsError("TypeError", name + " must be a number");
 
-    const double number = value.As<Napi::Number>().DoubleValue();
-    if (std::trunc(number) != number || number < std::numeric_limits<T>::min() ||
+    const double number = value.as<double>();
+    if (std::trunc(number) != number ||
+        number < std::numeric_limits<T>::min() ||
         number > std::numeric_limits<T>::max())
-      throw Napi::RangeError::New(
-          env,
+      throwJsError(
+          "RangeError",
           std::format(
               "{} must be an integer from {} to {}",
               name,
@@ -87,258 +153,285 @@ T fromJs(const Napi::Value& value, const std::string& name) {
 
     return static_cast<T>(number);
   } else if constexpr (std::same_as<T, std::string>) {
-    if (!value.IsString())
-      throw Napi::TypeError::New(env, name + " must be a string");
-    return value.As<Napi::String>().Utf8Value();
-  } else if constexpr (isTemplateSpecializationOf(^^T, ^^std::vector)) {
-    if (!value.IsArray())
-      throw Napi::TypeError::New(env, name + " must be an array");
+    if (!value.isString())
+      throwJsError("TypeError", name + " must be a string");
 
-    const auto array = value.As<Napi::Array>();
+    return value.as<std::string>();
+  } else if constexpr (std::is_enum_v<T>) {
+    if (value.isString()) {
+      const std::string givenName = value.as<std::string>();
+
+      for (const auto& [enumeratorName, enumerator] : BoundEnum<T>::ENUMERATORS)
+        if (givenName == enumeratorName)
+          return enumerator;
+    }
+
+    throwJsError(
+        "TypeError",
+        std::format("{} must be one of {}", name, BoundEnum<T>::ENUMERATORS | std::views::keys)
+    );
+  } else if constexpr (IS_TEMPLATE_SPECIALIZATION_OF<T, std::vector>) {
+    if (!value.isArray())
+      throwJsError("TypeError", name + " must be an array");
+
     T values;
-    for (std::uint32_t index = 0; index < array.Length(); ++index)
+    for (std::uint32_t index = 0; index < value["length"].as<std::uint32_t>(); ++index)
       values.push_back(
-          fromJs<typename T::value_type>(array.Get(index), std::format("{}[{}]", name, index))
+          readFromJs<typename T::value_type>(value[index], std::format("{}[{}]", name, index))
       );
+
     return values;
-  } else if constexpr (isTemplateSpecializationOf(^^T, ^^std::variant)) {
-    return variantFromJs<T>(value, name);
+  } else if constexpr (IS_TEMPLATE_SPECIALIZATION_OF<T, std::map>) {
+    if (!isJsObject(value) || value.isArray())
+      throwJsError("TypeError", name + " must be an object");
+
+    const val keys = val::global("Object").call<val>("keys", value);
+    T values;
+    for (std::uint32_t index = 0; index < keys["length"].as<std::uint32_t>(); ++index) {
+      const auto key = readFromJs<typename T::key_type>(keys[index], name + " key");
+      values.emplace(
+          key, readFromJs<typename T::mapped_type>(value[key], std::format("{}[{:?}]", name, key))
+      );
+    }
+
+    return values;
+  } else if constexpr (IS_TEMPLATE_SPECIALIZATION_OF<T, std::variant>) {
+    return readVariantFromJs(value, name, std::type_identity<T>{});
   } else {
-    return structFromJs<T>(value, name);
+    return readStructFromJs<T>(value, name);
   }
 }
 
 template <typename T>
-T fromJsOrDefault(const Napi::Value& value, const std::string& name) {
-  return value.IsUndefined() ? T{} : fromJs<T>(value, name);
+T readFromJsOrDefault(const std::optional<val>& value, const std::string& name) {
+  return value && !value->isUndefined() ? readFromJs<T>(*value, name) : T{};
 }
 
-std::vector<std::string> collectStrings(const Napi::Value& iterable, const std::string& name) {
-  const Napi::Env env = iterable.Env();
-  const Napi::Value getIterator =
-      iterable.IsObject()
-          ? iterable.As<Napi::Object>().Get(Napi::Symbol::WellKnown(env, "iterator"))
-          : env.Undefined();
-  if (!getIterator.IsFunction())
-    throw Napi::TypeError::New(env, name + " must be iterable");
+std::vector<std::string> readStringsFromJs(const val& iterable, const std::string& name) {
+  if (!isJsObject(iterable) ||
+      !iterable[val::global("Symbol")["iterator"]].instanceof(val::global("Function")))
+    throwJsError("TypeError", name + " must be iterable");
 
-  const auto iterator = getIterator.As<Napi::Function>().Call(iterable, {}).As<Napi::Object>();
-  const auto next = iterator.Get("next").As<Napi::Function>();
-  const auto getNextResult = [&] { return next.Call(iterator, {}).As<Napi::Object>(); };
-
-  std::vector<std::string> strings;
-  for (
-      Napi::Object result = getNextResult(); !result.Get("done").ToBoolean();
-      result = getNextResult()
-  )
-    strings.push_back(fromJs<std::string>(result.Get("value"), name + " item"));
-
-  return strings;
+  return readFromJs<std::vector<std::string>>(
+      val::global("Array").call<val>("from", iterable), name
+  );
 }
 
-std::span<const std::byte> bytesFromJs(const Napi::Value& value, const std::string& name) {
-  if (!value.IsTypedArray() || value.As<Napi::TypedArray>().TypedArrayType() != napi_uint8_array)
-    throw Napi::TypeError::New(value.Env(), name + " must be a Uint8Array");
+std::vector<std::byte> readBytesFromJs(const val& value, const std::string& name) {
+  if (!value.instanceof(val::global("Uint8Array")))
+    throwJsError("TypeError", name + " must be a Uint8Array");
 
-  const auto bytes = value.As<Napi::Uint8Array>();
-  return std::as_bytes(std::span(bytes.Data(), bytes.ByteLength()));
+  std::vector<std::byte> bytes(value["length"].as<std::size_t>());
+  val(emscripten::typed_memory_view(bytes.size(), reinterpret_cast<std::uint8_t*>(bytes.data())))
+      .call<void>("set", value);
+  return bytes;
 }
 
-std::vector<std::uint32_t> tokenIdsFromJs(const Napi::Value& value, const std::string& name) {
-  if (value.IsTypedArray() && value.As<Napi::TypedArray>().TypedArrayType() == napi_uint32_array) {
-    const auto tokenIds = value.As<Napi::Uint32Array>();
-    return std::vector<std::uint32_t>(tokenIds.Data(), tokenIds.Data() + tokenIds.ElementLength());
+std::vector<std::uint32_t> readTokenIdsFromJs(const val& value, const std::string& name) {
+  if (value.instanceof(val::global("Uint32Array")))
+    return emscripten::convertJSArrayToNumberVector<std::uint32_t>(value);
+
+  return readFromJs<std::vector<std::uint32_t>>(value, name);
+}
+
+val writeBytesToJs(std::span<const std::byte> bytes) {
+  return val::global("Uint8Array")
+      .new_(
+          emscripten::typed_memory_view(
+              bytes.size(), reinterpret_cast<const std::uint8_t*>(bytes.data())
+          )
+      );
+}
+
+val writeTokenIdsToJs(std::span<const std::uint32_t> tokenIds) {
+  return val::global("Uint32Array")
+      .new_(emscripten::typed_memory_view(tokenIds.size(), tokenIds.data()));
+}
+
+template <typename T>
+val writeToJs(const T& value);
+
+template <typename T>
+val writeStructToJs(const T& value) {
+  val object = val::object();
+
+  template for (constexpr auto boundField : BoundStruct<T>::FIELDS) {
+    object.set(boundField.name, writeToJs(value.*boundField.member));
   }
 
-  return fromJs<std::vector<std::uint32_t>>(value, name);
+  return object;
 }
 
-Napi::Value toJs(Napi::Env env, const std::optional<std::uint32_t>& tokenId) {
-  return tokenId ? Napi::Number::New(env, *tokenId) : env.Undefined();
+template <typename T>
+val writeToJs(const T& value) {
+  if constexpr (std::same_as<T, bool> || std::same_as<T, std::string>) {
+    return val(value);
+  } else if constexpr (std::integral<T>) {
+    return val(static_cast<double>(value));
+  } else if constexpr (IS_TEMPLATE_SPECIALIZATION_OF<T, std::vector>) {
+    val array = val::array();
+    for (std::uint32_t index = 0; index < value.size(); ++index)
+      array.set(index, writeToJs(value[index]));
+    return array;
+  } else if constexpr (IS_TEMPLATE_SPECIALIZATION_OF<T, std::map>) {
+    val object = val::object();
+    for (const auto& [key, mappedValue] : value)
+      object.set(key, writeToJs(mappedValue));
+    return object;
+  } else {
+    return writeStructToJs(value);
+  }
 }
 
-using TokenizerConstructors = std::unordered_map<std::string_view, Napi::FunctionReference>;
+val writePartsToJs(std::span<const wdym::TextOrMarkupToken> parts) {
+  val array = val::array();
+
+  for (std::uint32_t index = 0; index < parts.size(); ++index) {
+    if (const auto* text = std::get_if<std::string>(&parts[index])) {
+      array.set(index, *text);
+    } else {
+      val markupTokenObject = writeStructToJs(std::get<wdym::MarkupToken>(parts[index]));
+      markupTokenObject.set("type", BoundStruct<wdym::MarkupToken>::NAME);
+      array.set(index, markupTokenObject);
+    }
+  }
+
+  return array;
+}
+
+val writeToJs(const std::optional<std::uint32_t>& tokenId) {
+  return tokenId ? val(*tokenId) : val::undefined();
+}
 
 template <wdym::Tokenizer T>
-class JsTokenizer : public Napi::ObjectWrap<JsTokenizer<T>> {
- public:
+struct JsTokenizer {
   using TrainOptions = T::TrainOptions;
   using Settings = T::Settings;
+  using EncodeOptions = T::EncodeOptions;
   using DecodeOptions = T::DecodeOptions;
 
-  static Napi::Function defineClass(Napi::Env env) {
-    return JsTokenizer::DefineClass(
-        env,
-        getIdentifier(^^T),
-        {
-            JsTokenizer::template StaticMethod<&JsTokenizer::train>("train"),
-            JsTokenizer::template StaticMethod<&JsTokenizer::load>("load"),
-            JsTokenizer::template StaticMethod<&JsTokenizer::fromBytes>("fromBytes"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::save>("save"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::toBytes>("toBytes"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::normalize>("normalize"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::encode>("encode"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::decode>("decode"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::tokenToId>("tokenToId"),
-            JsTokenizer::template InstanceMethod<&JsTokenizer::markupTokenToId>(
-                "markupTokenToId"
-            ),
-        }
+  static val train(const val& options) {
+    const auto trainOptions = readStructFromJs<TrainOptions>(options, "options");
+    const auto settings = readFromJsOrDefault<Settings>(options["settings"], "options.settings");
+    const auto normalization = readFromJsOrDefault<wdym::NormalizationSettings>(
+        options["normalization"], "options.normalization"
     );
-  }
+    const auto texts = readStringsFromJs(options["sentenceIterator"], "options.sentenceIterator");
 
-  explicit JsTokenizer(const Napi::CallbackInfo& info)
-      : Napi::ObjectWrap<JsTokenizer>(info), tokenizer_(std::move(getTokenizerArgument(info))) {}
-
- private:
-  class TrainWorker : public Napi::AsyncWorker {
-   public:
-    TrainWorker(Napi::Env env, std::function<T()> trainTokenizer)
-        : Napi::AsyncWorker(env),
-          trainTokenizer_(std::move(trainTokenizer)),
-          deferred_(Napi::Promise::Deferred::New(env)) {}
-
-    Napi::Promise getPromise() const { return deferred_.Promise(); }
-
-   protected:
-    void Execute() override { tokenizer_.emplace(trainTokenizer_()); }
-
-    void OnOK() override { deferred_.Resolve(create(Env(), std::move(*tokenizer_))); }
-
-    void OnError(const Napi::Error& error) override { deferred_.Reject(error.Value()); }
-
-   private:
-    std::function<T()> trainTokenizer_;
-    std::optional<T> tokenizer_;
-    Napi::Promise::Deferred deferred_;
-  };
-
-  static T& getTokenizerArgument(const Napi::CallbackInfo& info) {
-    if (info.Length() != 1 || !info[0].IsExternal())
-      throw Napi::TypeError::New(
-          info.Env(),
-          std::format("use {0}.train, {0}.load or {0}.fromBytes instead", getIdentifier(^^T))
+    const val promise = val::global("Promise");
+    try {
+      return promise.call<val>(
+          "resolve", val(T::train(texts, trainOptions, settings, normalization))
       );
-
-    return *info[0].As<Napi::External<T>>().Data();
+    } catch (const std::exception& exception) {
+      return promise.call<val>("reject", writeExceptionToJs(exception));
+    }
   }
 
-  static Napi::Object create(Napi::Env env, T tokenizer) {
-    const Napi::FunctionReference& constructor =
-        env.GetInstanceData<TokenizerConstructors>()->at(getIdentifier(^^T));
-    return constructor.New({Napi::External<T>::New(env, &tokenizer)});
+  static T fromBytes(const val& bytes) { return T::fromBytes(readBytesFromJs(bytes, "bytes")); }
+
+  static T fromSentencePiece(const val& bytes, std::optional<val> options) {
+    const auto importOptions =
+        readFromJsOrDefault<wdym::SentencePieceImportOptions>(options, "options");
+    return T::fromSentencePiece(readBytesFromJs(bytes, "bytes"), importOptions);
   }
 
-  static Napi::Value train(const Napi::CallbackInfo& info) {
-    const Napi::Env env = info.Env();
-    if (!info[0].IsObject())
-      throw Napi::TypeError::New(env, "options must be an object");
-
-    const auto options = info[0].As<Napi::Object>();
-    const auto trainOptions = structFromJs<TrainOptions>(options, "options");
-    const auto settings = fromJsOrDefault<Settings>(options.Get("settings"), "options.settings");
-    const auto normalization = fromJsOrDefault<wdym::NormalizationSettings>(
-        options.Get("normalization"), "options.normalization"
-    );
-
-    const Napi::Value input = options.Get("input");
-    const Napi::Value sentenceIterator = options.Get("sentenceIterator");
-    if (input.IsUndefined() == sentenceIterator.IsUndefined())
-      throw Napi::TypeError::New(env, "options must have either input or sentenceIterator");
-
-    std::function<T()> trainTokenizer;
-    if (input.IsString())
-      trainTokenizer = [=, path = fs::path(fromJs<std::string>(input, "options.input"))] {
-        return T::trainFromFiles(path, trainOptions, settings, normalization);
-      };
-    else if (input.IsArray())
-      trainTokenizer = [=, paths = fromJs<std::vector<std::string>>(input, "options.input")] {
-        return T::trainFromFiles(paths, trainOptions, settings, normalization);
-      };
-    else if (!input.IsUndefined())
-      throw Napi::TypeError::New(env, "options.input must be a string or an array of strings");
-    else
-      trainTokenizer = [=, texts = collectStrings(sentenceIterator, "options.sentenceIterator")] {
-        return T::train(texts, trainOptions, settings, normalization);
-      };
-
-    auto* worker = new TrainWorker(env, std::move(trainTokenizer));
-    worker->Queue();
-    return worker->getPromise();
+  static T fromHuggingFace(const val& bytes) {
+    return T::fromHuggingFace(readBytesFromJs(bytes, "bytes"));
   }
 
-  static Napi::Value load(const Napi::CallbackInfo& info) {
-    return create(info.Env(), T::load(fromJs<std::string>(info[0], "path")));
+  static val toBytes(const T& tokenizer) { return writeBytesToJs(tokenizer.toBytes()); }
+
+  static std::string normalize(const T& tokenizer, const val& text) {
+    return tokenizer.normalize(readFromJs<std::string>(text, "text"));
   }
 
-  static Napi::Value fromBytes(const Napi::CallbackInfo& info) {
-    return create(info.Env(), T::fromBytes(bytesFromJs(info[0], "bytes")));
-  }
-
-  void save(const Napi::CallbackInfo& info) {
-    tokenizer_.save(fromJs<std::string>(info[0], "path"));
-  }
-
-  Napi::Value toBytes(const Napi::CallbackInfo& info) {
-    const std::vector<std::byte> bytes = tokenizer_.toBytes();
-    auto array = Napi::Uint8Array::New(info.Env(), bytes.size());
-    std::ranges::copy(bytes, reinterpret_cast<std::byte*>(array.Data()));
-    return array;
-  }
-
-  Napi::Value normalize(const Napi::CallbackInfo& info) {
-    return Napi::String::New(info.Env(), tokenizer_.normalize(fromJs<std::string>(info[0], "text")));
-  }
-
-  Napi::Value encode(const Napi::CallbackInfo& info) {
-    const std::vector<std::uint32_t> tokenIds =
-        tokenizer_.encode(fromJs<std::string>(info[0], "text"));
-    auto array = Napi::Uint32Array::New(info.Env(), tokenIds.size());
-    std::ranges::copy(tokenIds, array.Data());
-    return array;
-  }
-
-  Napi::Value decode(const Napi::CallbackInfo& info) {
-    const std::vector<std::uint32_t> tokenIds = tokenIdsFromJs(info[0], "tokenIds");
-    const auto options = fromJsOrDefault<DecodeOptions>(info[1], "options");
-    return Napi::String::New(info.Env(), tokenizer_.decode(tokenIds, options));
-  }
-
-  Napi::Value tokenToId(const Napi::CallbackInfo& info) {
-    if (info[0].IsString())
-      return toJs(info.Env(), tokenizer_.tokenToId(fromJs<std::string>(info[0], "token")));
-
-    const std::span<const std::byte> token = bytesFromJs(info[0], "token");
-    return toJs(
-        info.Env(),
-        tokenizer_.tokenToId(
-            std::string_view(reinterpret_cast<const char*>(token.data()), token.size())
-        )
+  static val encode(const T& tokenizer, const val& text, std::optional<val> options) {
+    const auto encodeOptions = readFromJsOrDefault<EncodeOptions>(options, "options");
+    return writeTokenIdsToJs(
+        tokenizer.encode(readFromJs<std::string>(text, "text"), encodeOptions)
     );
   }
 
-  Napi::Value markupTokenToId(const Napi::CallbackInfo& info) {
-    return toJs(info.Env(), tokenizer_.markupTokenToId(fromJs<std::string>(info[0], "token")));
+  static val encodeParts(const T& tokenizer, const val& parts, std::optional<val> options) {
+    const auto encodeOptions = readFromJsOrDefault<EncodeOptions>(options, "options");
+    return writeTokenIdsToJs(tokenizer.encodeParts(
+        readFromJs<std::vector<wdym::TextOrMarkupToken>>(parts, "parts"), encodeOptions
+    ));
   }
 
-  const T tokenizer_;
+  static std::string decode(const T& tokenizer, const val& tokenIds, std::optional<val> options) {
+    const auto decodeOptions = readFromJsOrDefault<DecodeOptions>(options, "options");
+    return tokenizer.decode(readTokenIdsFromJs(tokenIds, "tokenIds"), decodeOptions);
+  }
+
+  static val decodeParts(const T& tokenizer, const val& tokenIds, std::optional<val> options) {
+    const auto decodeOptions = readFromJsOrDefault<DecodeOptions>(options, "options");
+    return writePartsToJs(
+        tokenizer.decodeParts(readTokenIdsFromJs(tokenIds, "tokenIds"), decodeOptions)
+    );
+  }
+
+  static val tokenToId(const T& tokenizer, const val& token) {
+    if (token.isString())
+      return writeToJs(tokenizer.tokenToId(token.as<std::string>()));
+
+    const std::vector<std::byte> tokenBytes = readBytesFromJs(token, "token");
+    return writeToJs(tokenizer.tokenToId(
+        std::string_view(reinterpret_cast<const char*>(tokenBytes.data()), tokenBytes.size())
+    ));
+  }
+
+  static val markupTokenToId(const T& tokenizer, const val& token) {
+    return writeToJs(tokenizer.markupTokenToId(readFromJs<std::string>(token, "token")));
+  }
+
+  static val idToToken(const T& tokenizer, const val& tokenId) {
+    const std::optional<std::string_view> token =
+        tokenizer.idToToken(readFromJs<std::uint32_t>(tokenId, "tokenId"));
+    return token ? writeBytesToJs(std::as_bytes(std::span(*token))) : val::undefined();
+  }
 };
 
 template <wdym::Tokenizer T>
-void bindTokenizer(Napi::Env env, Napi::Object exports) {
-  const Napi::Function tokenizerClass = JsTokenizer<T>::defineClass(env);
-  env.GetInstanceData<TokenizerConstructors>()->emplace(
-      getIdentifier(^^T), Napi::Persistent(tokenizerClass)
-  );
-  exports.Set(getIdentifier(^^T), tokenizerClass);
+void bindTokenizer() {
+  using Methods = JsTokenizer<T>;
+
+  emscripten::class_<T>(BoundTokenizer<T>::NAME)
+      .class_function("train", &JsErrorConverter<&Methods::train>::call)
+      .class_function("fromBytes", &JsErrorConverter<&Methods::fromBytes>::call)
+      .class_function("fromSentencePiece", &JsErrorConverter<&Methods::fromSentencePiece>::call)
+      .class_function("fromHuggingFace", &JsErrorConverter<&Methods::fromHuggingFace>::call)
+      .function("toBytes", &JsErrorConverter<&Methods::toBytes>::call)
+      .function("normalize", &JsErrorConverter<&Methods::normalize>::call)
+      .function("encode", &JsErrorConverter<&Methods::encode>::call)
+      .function("encodeParts", &JsErrorConverter<&Methods::encodeParts>::call)
+      .function("decode", &JsErrorConverter<&Methods::decode>::call)
+      .function("decodeParts", &JsErrorConverter<&Methods::decodeParts>::call)
+      .function("tokenToId", &JsErrorConverter<&Methods::tokenToId>::call)
+      .function("markupTokenToId", &JsErrorConverter<&Methods::markupTokenToId>::call)
+      .function("idToToken", &JsErrorConverter<&Methods::idToToken>::call);
 }
 
-Napi::Object initialize(Napi::Env env, Napi::Object exports) {
-  env.SetInstanceData(new TokenizerConstructors());
-
-  bindTokenizer<wdym::BytePairEncoding>(env, exports);
-
-  return exports;
+template <wdym::NormalizationStep (*getStep)()>
+val getJsNormalizationStep() {
+  return writeToJs(getStep());
 }
 
-NODE_API_MODULE(wdym, initialize)
+EMSCRIPTEN_BINDINGS(wdym) {
+  emscripten::register_optional<val>();
+
+  bindTokenizer<wdym::BytePairEncoding>();
+
+  using wdym::NormalizationStep;
+  emscripten::class_<NormalizationStep>("NormalizationStep")
+      .class_function("getNfd", &getJsNormalizationStep<&NormalizationStep::getNfd>)
+      .class_function("getNfc", &getJsNormalizationStep<&NormalizationStep::getNfc>)
+      .class_function("getNfkd", &getJsNormalizationStep<&NormalizationStep::getNfkd>)
+      .class_function("getNfkc", &getJsNormalizationStep<&NormalizationStep::getNfkc>)
+      .class_function("getLowercase", &getJsNormalizationStep<&NormalizationStep::getLowercase>)
+      .class_function(
+          "getNonspacingMarkRemoval",
+          &getJsNormalizationStep<&NormalizationStep::getNonspacingMarkRemoval>
+      );
+}

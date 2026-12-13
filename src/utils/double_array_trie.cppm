@@ -43,7 +43,7 @@ struct LongestPrefixMatch {
   std::uint32_t keyIndex;
 };
 
-inline std::optional<LongestPrefixMatch> findLongestPrefixMatch(
+inline std::optional<LongestPrefixMatch> getLongestPrefixMatch(
     // Trie units, as built by darts-clone which encodes base and check lists
     // expected of double-array tries
     std::span<const std::uint32_t> trieUnits,
@@ -71,10 +71,58 @@ inline std::optional<LongestPrefixMatch> findLongestPrefixMatch(
   return longestPrefixMatch;
 }
 
+void splitAtLongestPrefixMatches(
+    std::span<const std::uint32_t> trieUnits,
+    std::string_view text,
+    std::invocable<std::string_view> auto&& onUnmatchedText,
+    std::invocable<std::string_view> auto&& onMatchedKey
+) {
+  if (trieUnits.empty()) {
+    onUnmatchedText(text);
+    return;
+  }
+
+  std::size_t unmatchedTextStart = 0;
+  std::size_t position = 0;
+
+  while (position < text.size()) {
+    const auto longestPrefixMatch = getLongestPrefixMatch(trieUnits, text.substr(position));
+
+    if (!longestPrefixMatch.has_value()) {
+      ++position;
+      continue;
+    }
+
+    onUnmatchedText(text.substr(unmatchedTextStart, position - unmatchedTextStart));
+    onMatchedKey(text.substr(position, longestPrefixMatch->prefixSize));
+
+    position += longestPrefixMatch->prefixSize;
+    unmatchedTextStart = position;
+  }
+
+  onUnmatchedText(text.substr(unmatchedTextStart));
+}
+
+std::vector<std::uint32_t> buildTrieUnits(
+    std::span<const char* const> keys,
+    std::span<const std::size_t> keySizes
+);
+
+std::vector<std::uint32_t> buildTrieUnits(std::ranges::forward_range auto&& sortedKeys) {
+  std::vector<const char*> keys;
+  std::vector<std::size_t> keySizes;
+
+  for (const std::string_view key : sortedKeys) {
+    keys.push_back(key.data());
+    keySizes.push_back(key.size());
+  }
+
+  return buildTrieUnits(keys, keySizes);
+}
+
 inline bool isValidTrie(std::span<const std::uint32_t> trieUnits, std::size_t keyCount) {
   constexpr std::size_t BLOCK_SIZE = 256;
-  if (trieUnits.empty() ||
-      trieUnits.size() % BLOCK_SIZE != 0)
+  if (trieUnits.empty() || trieUnits.size() % BLOCK_SIZE != 0)
     return false;
 
   for (std::size_t position = 0; position < trieUnits.size(); ++position) {

@@ -1,0 +1,71 @@
+diff --git a/src/tokenizer.cppm b/src/tokenizer.cppm
+--- a/src/tokenizer.cppm
++++ b/src/tokenizer.cppm
+@@ -10,7 +10,66 @@ import :normalization;
+ import :utf8;
+ 
+ export namespace wdym {
+-using TextStream = std::generator<std::string_view>;
++class TextStream {
++ public:
++  struct promise_type {
++    std::string_view text;
++    std::exception_ptr exception;
++
++    TextStream get_return_object() {
++      return TextStream(std::coroutine_handle<promise_type>::from_promise(*this));
++    }
++    std::suspend_always initial_suspend() noexcept { return {}; }
++    std::suspend_always final_suspend() noexcept { return {}; }
++    std::suspend_always yield_value(std::string_view yieldedText) noexcept {
++      text = yieldedText;
++      return {};
++    }
++    void return_void() noexcept {}
++    void unhandled_exception() { exception = std::current_exception(); }
++  };
++
++  struct Sentinel {};
++
++  class Iterator {
++   public:
++    explicit Iterator(std::coroutine_handle<promise_type> handle) : handle_(handle) {}
++
++    std::string_view operator*() const { return handle_.promise().text; }
++    Iterator& operator++() {
++      handle_.resume();
++      rethrow();
++      return *this;
++    }
++    bool operator==(Sentinel) const { return handle_.done(); }
++
++    void rethrow() const {
++      if (handle_.done() && handle_.promise().exception)
++        std::rethrow_exception(handle_.promise().exception);
++    }
++
++   private:
++    std::coroutine_handle<promise_type> handle_;
++  };
++
++  explicit TextStream(std::coroutine_handle<promise_type> handle) : handle_(handle) {}
++  TextStream(TextStream&& other) noexcept : handle_(std::exchange(other.handle_, {})) {}
++  ~TextStream() {
++    if (handle_)
++      handle_.destroy();
++  }
++
++  Iterator begin() {
++    handle_.resume();
++    Iterator iterator(handle_);
++    iterator.rethrow();
++    return iterator;
++  }
++  Sentinel end() { return {}; }
++
++ private:
++  std::coroutine_handle<promise_type> handle_;
++};
+ 
+ template <typename T>
+ concept Tokenizer = requires(

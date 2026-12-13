@@ -222,6 +222,17 @@ __marimo__/
 
 # Personal dev container settings
 .dev/compose.personal.yaml
-# Node-API addon builds
-bindings/typescript/prebuilds/
-bindings/typescript/index.d.ts
+# WebAssembly builds
+bindings/typescript/interfaces.d.ts
+bindings/typescript/wasm/
+
+# Playground app and downloaded tokenizers
+!playground/src/lib/
+playground/node_modules/
+playground/public/models/
+.model-cache/
+
+# Benchmark data, trained models and results
+benchmarks/data/
+benchmarks/models/
+benchmarks/results/

@@ -7,6 +7,7 @@ export module wdym:tokenizer;
 
 import std;
 import :normalization;
+import :utf8;
 
 export namespace wdym {
 using TextStream = std::generator<std::string_view>;
@@ -17,20 +18,24 @@ concept Tokenizer = requires(
     std::span<const std::byte> bytes,
     std::string_view text,
     std::span<const std::uint32_t> tokenIds,
+    std::uint32_t tokenId,
+    const typename T::EncodeOptions& encodeOptions,
     const typename T::DecodeOptions& decodeOptions
 ) {
   { tokenizer.toBytes() } -> std::same_as<std::vector<std::byte>>;
   { T::fromBytes(bytes) } -> std::same_as<T>;
   { tokenizer.encode(text) } -> std::same_as<std::vector<std::uint32_t>>;
+  { tokenizer.encode(text, encodeOptions) } -> std::same_as<std::vector<std::uint32_t>>;
   { tokenizer.decode(tokenIds, decodeOptions) } -> std::same_as<std::string>;
+  { tokenizer.idToToken(tokenId) } -> std::same_as<std::optional<std::string_view>>;
   { tokenizer.tokenToId(text) } -> std::same_as<std::optional<std::uint32_t>>;
   { tokenizer.markupTokenToId(text) } -> std::same_as<std::optional<std::uint32_t>>;
 };
 
 template <
     typename Derived,
-    typename TrainOptionsType = std::monostate,
     typename SettingsType = std::monostate,
+    typename TrainOptionsType = std::monostate,
     typename EncodeOptionsType = std::monostate,
     typename DecodeOptionsType = std::monostate>
 class TokenizerBase {
@@ -46,40 +51,42 @@ class TokenizerBase {
 
   static Derived train(
       TextStream texts,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return Derived::trainFromTexts(std::move(texts), options, settings, Normalizer(normalization));
+    return Derived::trainFromTexts(
+        std::move(texts), trainOptions, settings, Normalizer(normalization)
+    );
   }
 
   template <std::ranges::input_range Texts>
     requires std::convertible_to<std::ranges::range_reference_t<Texts>, std::string_view>
   static Derived train(
       Texts&& texts,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamTexts(texts), options, settings, normalization);
+    return train(streamTexts(texts), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFiles(
       const std::filesystem::path& file,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return trainFromFiles(std::span(&file, 1), options, settings, normalization);
+    return trainFromFiles(std::span(&file, 1), trainOptions, settings, normalization);
   }
 
   static Derived trainFromFiles(
       std::initializer_list<std::filesystem::path> files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFileLines(files), options, settings, normalization);
+    return train(streamFiles(files), trainOptions, settings, normalization);
   }
 
   template <std::ranges::input_range Files>
@@ -87,11 +94,41 @@ class TokenizerBase {
              (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
   static Derived trainFromFiles(
       Files&& files,
-      const TrainOptionsType& options = {},
+      const TrainOptionsType& trainOptions = {},
       const SettingsType& settings = {},
       const NormalizationSettings& normalization = {}
   ) {
-    return train(streamFileLines(files), options, settings, normalization);
+    return train(streamFiles(files), trainOptions, settings, normalization);
+  }
+
+  static Derived trainFromFileLines(
+      const std::filesystem::path& file,
+      const TrainOptionsType& trainOptions = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return trainFromFileLines(std::span(&file, 1), trainOptions, settings, normalization);
+  }
+
+  static Derived trainFromFileLines(
+      std::initializer_list<std::filesystem::path> files,
+      const TrainOptionsType& trainOptions = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return train(streamFileLines(files), trainOptions, settings, normalization);
+  }
+
+  template <std::ranges::input_range Files>
+    requires std::convertible_to<std::ranges::range_reference_t<Files>, std::filesystem::path> &&
+             (!std::same_as<std::remove_cvref_t<Files>, std::filesystem::path>)
+  static Derived trainFromFileLines(
+      Files&& files,
+      const TrainOptionsType& trainOptions = {},
+      const SettingsType& settings = {},
+      const NormalizationSettings& normalization = {}
+  ) {
+    return train(streamFileLines(files), trainOptions, settings, normalization);
   }
 
   void save(const std::filesystem::path& path) const {
@@ -110,6 +147,16 @@ class TokenizerBase {
   }
 
   static Derived load(const std::filesystem::path& path) {
+    return Derived::fromBytes(getFileBytes(path));
+  }
+
+  std::string normalize(std::string_view text) const {
+    std::string normalizationBuffer;
+    return std::string(normalizer_.normalize(text, normalizationBuffer));
+  }
+
+ protected:
+  static std::vector<std::byte> getFileBytes(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file)
       throw std::filesystem::filesystem_error(
@@ -124,15 +171,9 @@ class TokenizerBase {
           "could not read tokenizer file", path, std::error_code(errno, std::generic_category())
       );
 
-    return Derived::fromBytes(bytes);
+    return bytes;
   }
 
-  std::string normalize(std::string_view text) const {
-    std::string normalizationBuffer;
-    return std::string(normalizer_.normalize(text, normalizationBuffer));
-  }
-
- protected:
   const Normalizer normalizer_;
 
  private:
@@ -140,6 +181,29 @@ class TokenizerBase {
   static TextStream streamTexts(Texts& texts) {
     for (auto&& text : texts)
       co_yield std::string_view(text);
+  }
+
+  template <typename Files>
+  static TextStream streamFiles(Files& files) {
+    std::string text;
+
+    for (const std::filesystem::path& path : files) {
+      std::ifstream file(path, std::ios::binary);
+      if (!file.is_open())
+        throw std::filesystem::filesystem_error(
+            "could not open training file", path, std::error_code(errno, std::generic_category())
+        );
+
+      text.resize(std::filesystem::file_size(path));
+      file.read(text.data(), static_cast<std::streamsize>(text.size()));
+
+      if (!file)
+        throw std::filesystem::filesystem_error(
+            "could not read training file", path, std::error_code(errno, std::generic_category())
+        );
+
+      co_yield std::string_view(text);
+    }
   }
 
   template <typename Files>
@@ -154,9 +218,8 @@ class TokenizerBase {
         );
 
       while (std::getline(file, line)) {
-        // add newline delimiter back for tokenizers that train with this added information
-        if (!file.eof())
-          line.push_back('\n');
+        if (line.ends_with('\r'))
+          line.pop_back();
 
         co_yield std::string_view(line);
       }
@@ -168,12 +231,12 @@ class TokenizerBase {
     static_assert(
         requires(
             TextStream texts,
-            const TrainOptionsType& options,
+            const TrainOptionsType& trainOptions,
             const SettingsType& settings,
             Normalizer normalizer
         ) {
           {
-            Derived::trainFromTexts(std::move(texts), options, settings, std::move(normalizer))
+            Derived::trainFromTexts(std::move(texts), trainOptions, settings, std::move(normalizer))
           } -> std::same_as<Derived>;
         },
         "tokenizers must implement trainFromTexts"
@@ -181,4 +244,23 @@ class TokenizerBase {
   };
 };
 
+}  // namespace wdym
+
+namespace wdym {
+inline void validateTokens(std::string_view settingName, const std::vector<std::string>& tokens) {
+  for (const std::string_view token : tokens) {
+    if (token.empty())
+      throw std::invalid_argument(std::format("{} contains an empty token", settingName));
+
+    if (!isValidUtf8(token))
+      throw std::invalid_argument(
+          std::format("{} contains {:?}, which is not valid UTF-8", settingName, token)
+      );
+
+    if (token.contains('\0'))
+      throw std::invalid_argument(
+          std::format("{} contains {:?}, which has disallowed U+0000", settingName, token)
+      );
+  }
+}
 }  // namespace wdym

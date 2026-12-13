@@ -1,7 +1,3 @@
-import { createRequire } from "node:module"
+import createModule from "./wasm/wdym.mjs"
 
-const require = createRequire(import.meta.url)
-
-export const { BytePairEncoding } = require(
-  `./prebuilds/${process.platform}-${process.arch}/wdym.node`,
-)
+export const { BytePairEncoding, NormalizationStep } = await createModule()
