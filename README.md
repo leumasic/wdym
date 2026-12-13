@@ -122,4 +122,4 @@ For a ready-made environment, the `.dev` folder has a container image with these
 
 ## License
 
-wdym is released under the [MIT License](LICENSE).
+wdym is released under the [Apache License 2.0](LICENSE).

@@ -2,7 +2,7 @@
   "name": "@leumasic/wdym",
   "version": "0.0.0",
   "description": "Fast subword tokenizers for language models",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "leumasic",
   "homepage": "https://github.com/leumasic/wdym",
   "repository": {
@@ -21,7 +21,8 @@
     "index.js",
     "index.d.ts",
     "interfaces.d.ts",
-    "wasm/"
+    "wasm/",
+    "NOTICE"
   ],
   "publishConfig": {
     "access": "public"
