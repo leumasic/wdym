@@ -37,4 +37,3 @@ def fetch_documents(offset, document_count, path):
 data_directory = Path(sys.argv[1])
 data_directory.mkdir(parents=True, exist_ok=True)
 fetch_documents(0, 1_599, data_directory / "test.txt")
-fetch_documents(1_000_000, 16_255, data_directory / "train.txt")
