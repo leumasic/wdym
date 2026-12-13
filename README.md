@@ -1,6 +1,13 @@
-# What Do You Mean (wdym)
+<h1 align="center">What Do You Mean (wdym)</h1>
 
-wdym is a C++ tokenizer library with bindings for several languages.
+<p align="center">A C++ tokenizer library with bindings for several languages.</p>
+
+<p align="center">
+  <a href="https://leumasic.github.io/wdym/">Playground</a> ·
+  <a href="bindings/python/README.md">Python</a> ·
+  <a href="bindings/typescript/README.md">Node.js</a> ·
+  <a href="#c">C++</a>
+</p>
 
 > ⚠️ The library is in early stages of development and likely to have breaking API changes.
 

@@ -226,6 +226,12 @@ __marimo__/
 bindings/typescript/interfaces.d.ts
 bindings/typescript/wasm/
 
+# Playground app and downloaded tokenizers
+!playground/src/lib/
+playground/node_modules/
+playground/public/models/
+.model-cache/
+
 # Benchmark data, trained models and results
 benchmarks/data/
 benchmarks/models/
