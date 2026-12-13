@@ -49,38 +49,20 @@ jobs:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
 
-  build-node-addon:
+  build-wasm:
     needs: check-version
     if: needs.check-version.outputs.is_new == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            image: quay.io/pypa/manylinux_2_34_x86_64
-          - os: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_34_aarch64
-    runs-on: ${{ matrix.os }}
-    container: ${{ matrix.image }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install build tools
-        run: |
-          curl -Ls https://micro.mamba.pm/api/micromamba/linux-$(uname -m | sed s/x86_64/64/)/2.10.0 | tar -xj -C /usr/local bin/micromamba
-          micromamba create -y -p /opt/build-tools -c conda-forge gxx=16.2 cmake=4.5 ninja nodejs=22
-          echo /opt/build-tools/bin >> "$GITHUB_PATH"
-      - name: Build the addon
-        env:
-          CC: /opt/build-tools/bin/gcc
-          CXX: /opt/build-tools/bin/g++
-          LDFLAGS: -static-libstdc++ -static-libgcc -s
-        run: cmake --preset node && cmake --build --preset node
+      - run: docker build -t wdym-wasm bindings/typescript
+      - run: docker run --rm -v "$PWD":/workspace wdym-wasm
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: node-addon-${{ matrix.os }}
+          name: wasm
           path: |
-            bindings/typescript/prebuilds
-            bindings/typescript/index.d.ts
+            bindings/typescript/wasm
+            bindings/typescript/interfaces.d.ts
 
   publish-pypi:
     needs: [check-version, build-wheels]
@@ -99,7 +81,7 @@ jobs:
           skip-existing: true
 
   publish-npm:
-    needs: [check-version, build-node-addon]
+    needs: [check-version, build-wasm]
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -112,13 +94,13 @@ jobs:
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: node-addon-*
+          name: wasm
           path: bindings/typescript
-          merge-multiple: true
       - working-directory: bindings/typescript
         env:
           VERSION: ${{ needs.check-version.outputs.version }}
         run: |
+          cp ../../LICENSE ../../NOTICE .
           npm version "$VERSION" --no-git-tag-version
           npm publish --provenance
 
@@ -139,3 +121,11 @@ jobs:
         run: |
           gh release create "v$VERSION" dist/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
+
+  playground:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/playground.yml
