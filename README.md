@@ -59,7 +59,7 @@ int main() {
   std::println("{} {}", tokenIds, tokenizer.decode(tokenIds));
 
   tokenizer.save("tokenizer.wdym");
-  const auto loaded = BytePairEncoding::load("tokenizer.wdym");
+  const auto loadedTokenizer = BytePairEncoding::load("tokenizer.wdym");
 }
 ```
 
@@ -69,18 +69,20 @@ TBD
 
 ## Benchmarks
 
-With every library configured to train equivalent BPE tokenizers of 32,000 tokens, on 50 MB of English web text from FineWeb for training and 5 MB for encoding:
+Encoding speed in MB/s on a single thread over 5 MB of English text from [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb):
 
-| | wdym | SentencePiece | Hugging Face tokenizers |
-|---|---|---|---|
-| Encoding, 1 thread (MB/s) | 76.2 | 49.1 | 9.2 |
-| Encoding, 32 threads (MB/s) | 926.4 | 609.6 | 77.8 |
-| Training, 1 thread (seconds) | 1.0 | 3.1 | 5.9 |
-| Training, 32 threads (seconds) | n/a | 1.3 | 4.3 |
+| Model | wdym (no cache) | SentencePiece Lite (no cache) | SentencePiece | Hugging Face tokenizers (cache) | tiktoken-rs | bpe-openai |
+|---|---|---|---|---|---|---|
+| Llama 2 | 64.7 | 46.1 | 8.2 | 7.8 | – | – |
+| Gemma 3 | 87.8 | 72.8 | 7.4 | 6.9 | – | – |
+| Gemma 4 | 108.1 | – | – | 6.9 | – | – |
+| GPT-2 | 56.5 | – | – | 6.3 | 31.8 | 53.6 |
+| Llama 3.1 | 55.3 | – | – | 7.2 | 36.9 | – |
+| Qwen 3 | 48.2 | – | – | 5.1 | – | – |
+| DeepSeek V3 | 47.0 | – | – | 5.5 | – | – |
+| gpt-oss | 54.5 | – | – | 7.0 | 41.1 | 50.7 |
 
-Every library is measured from its own language: C++ for wdym and SentencePiece, which encodes through its new runtime SentencePiece Lite, and Rust for Hugging Face tokenizers. wdym trains on one thread only.
-
-See [benchmarks](benchmarks/README.md) for 128,000-token vocabularies, memory use, the method, the hardware and how to run them yourself.
+See [benchmarks](benchmarks/README.md) for more details and how to run them yourself.
 
 ## Building from source
 
@@ -99,7 +101,7 @@ For a ready-made environment, the `.dev` folder has a container image with these
 
 ### Tokenizers
 
-- [ ] Adding more tokenizers (e.g. Unigram, WordPiece and byte-level BPE)
+- [ ] Adding more tokenizers (e.g. Unigram and WordPiece)
 - [ ] Adding more segmentation methods (e.g. longest prefix, fewest tokens). See "Greed is All You Need" (Uzan et al.)
 - [ ] Extending trained tokenizers by training on more data
 - [ ] BPE-dropout
@@ -107,17 +109,17 @@ For a ready-made environment, the `.dev` folder has a container image with these
 ### Encoding and decoding
 
 - [ ] Token offsets for spans of original text where each token came from
-- [ ] Opt-in recognition of markup tokens written in plain text when encoding
-- [ ] Character classes, such as digits or punctuation, that training never merges across
-- [ ] Settings for repeated, leading and trailing word delimiters
-- [ ] Built-in normalization rules, such as NFKC and case folding
-- [ ] Parallel encoding of batches of texts
-- [ ] Looking up a token's text from its ID
+  - This will simplify token span identification in the playground app
+- [x] Opt-in recognition of markup tokens written in plain text when encoding
+- [x] Character classes, such as digits or punctuation, that training never merges across
+- [x] Settings for repeated and leading word delimiters
+- [x] Built-in normalization rules, such as NFKC and case folding
+- [x] Looking up a token's text from its ID
 
 ### Bindings
 
-- [ ] Python: pickling, encoding and decoding of text and markup token parts, word cache, and NumPy arrays
-- [ ] Bindings for other JavaScript runtimes (e.g. Bun, Deno)
+- [ ] Python: pickling, word cache and NumPy arrays
+- [x] Bindings for other JavaScript runtimes (e.g. Bun, Deno)
 - [ ] C API
 
 ## License
